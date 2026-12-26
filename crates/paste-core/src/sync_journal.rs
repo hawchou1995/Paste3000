@@ -264,6 +264,19 @@ impl Journal {
         self.pending.first()
     }
 
+    /// Release the sole reservation only when the transport has not attempted a create.
+    pub fn undo_unsent_reservation(&mut self) -> Result<(), JournalError> {
+        let [only] = self.pending.as_slice() else {
+            return Err(JournalError::InvalidState);
+        };
+        if only.seq.checked_add(1) != Some(self.next_seq) || only.device != self.device {
+            return Err(JournalError::InvalidState);
+        }
+        self.next_seq = only.seq;
+        self.pending.clear();
+        Ok(())
+    }
+
     pub fn pending_count(&self) -> usize {
         self.pending.len()
     }

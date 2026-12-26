@@ -54,9 +54,18 @@ pub(crate) async fn send<T: Clone + Serialize + DeserializeOwned>(
                         .map_err(|_| Fault::Blocked)?;
                 }
             }
-            let body = store.state.wire.as_deref().ok_or(Fault::Blocked)?;
             store.check().map_err(|_| Fault::Blocked)?;
             recheck().await.map_err(|_| Fault::Blocked)?;
+            if store.state.unattempted {
+                // Commit before the first write. A timeout or crash after this point can lose a receipt.
+                store
+                    .commit(|q| {
+                        q.unattempted = false;
+                        Ok(())
+                    })
+                    .map_err(|_| Fault::Blocked)?;
+            }
+            let body = store.state.wire.as_deref().ok_or(Fault::Blocked)?;
             remote
                 .create(&name, body, store.state.drive_id.as_deref())
                 .await
@@ -119,11 +128,15 @@ mod tests {
     #[derive(Default)]
     struct Server {
         objects: BTreeMap<String, Vec<u8>>,
+        offline: bool,
         lost_response: bool,
         creates: u32,
     }
     impl Objects for Server {
         async fn get(&mut self, name: &str) -> Result<Option<Vec<u8>>> {
+            if self.offline {
+                return Err(invalid());
+            }
             Ok(self.objects.get(name).cloned())
         }
         async fn create(&mut self, name: &str, bytes: &[u8], _id: Option<&str>) -> Result<bool> {
@@ -162,6 +175,7 @@ mod tests {
         assert_eq!(a.state.outbox.len(), 1);
         drop(a);
         let mut a = Store::<String>::load(dir.path(), "test-a", PASS).unwrap();
+        assert!(a.commit(|q| q.discard()).is_err());
         send(&mut a, &mut server, async || Ok(())).await.unwrap();
         assert_eq!(server.creates, 1);
         assert!(a.state.outbox.is_empty());
@@ -174,6 +188,39 @@ mod tests {
         assert_eq!(b.state.journal.next_for(&id), Ok(2));
         assert!(!receive(&mut b, &mut server, &id, PASS).await.unwrap());
     }
+    #[tokio::test]
+    async fn unsent_batch_can_be_discarded_after_failed_lookup_or_privacy_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut queue = Store::<String>::load(dir.path(), "test-a", PASS).unwrap();
+        let mut server = Server::default();
+        for offline in [true, false] {
+            queue
+                .commit(|q| {
+                    q.enqueue("cancel before create".into())?;
+                    q.prepare(vec!["cancel before create".into()], PASS)
+                })
+                .unwrap();
+            assert_eq!(queue.state.journal.pending().unwrap().seq, 1);
+            server.offline = offline;
+            let fault = send(&mut queue, &mut server, async || Err(invalid()))
+                .await
+                .unwrap_err();
+            assert_eq!(
+                fault,
+                if offline {
+                    Fault::Offline
+                } else {
+                    Fault::Blocked
+                }
+            );
+            assert_eq!(server.creates, 0);
+            drop(queue);
+            queue = Store::<String>::load(dir.path(), "test-a", PASS).unwrap();
+            queue.commit(|q| q.discard()).unwrap();
+            assert!(queue.state.wire.is_none() && queue.state.journal.pending().is_none());
+        }
+    }
+
     #[tokio::test]
     async fn collision_and_changed_privacy_never_upload_or_ack() {
         let dir = tempfile::tempdir().unwrap();

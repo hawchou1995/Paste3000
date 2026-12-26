@@ -22,13 +22,16 @@ pub(crate) struct Queue<T> {
     pub journal: Journal,
     pub outbox: Vec<T>,
     pub wire: Option<Vec<u8>>,
+    // Older encrypted journals lack this proof. Treat those prepared heads as possibly sent.
+    #[serde(default)]
+    pub unattempted: bool,
     pub drive_id: Option<String>,
     pub inbox: Vec<Delta>,
 }
 impl<T> Queue<T> {
     fn validate(&self) -> Result<()> {
         self.journal.validate().map_err(|_| invalid())?;
-        if self.drive_id.is_some() && self.wire.is_none() {
+        if (self.drive_id.is_some() || self.unattempted) && self.wire.is_none() {
             return Err(invalid());
         }
         if self.outbox.len() > MAX_PENDING
@@ -65,10 +68,18 @@ impl<T> Queue<T> {
         Ok(())
     }
     pub fn discard(&mut self) -> Result<()> {
-        if self.outbox.is_empty() || self.wire.is_some() {
+        if self.outbox.is_empty() || (self.wire.is_some() && !self.unattempted) {
             return Err(AppError::Clipboard(
                 "A sent batch needs a verified receipt before removal".into(),
             ));
+        }
+        if self.unattempted {
+            self.journal
+                .undo_unsent_reservation()
+                .map_err(|_| invalid())?;
+            self.unattempted = false;
+            self.wire = None;
+            self.drive_id = None;
         }
         self.outbox.remove(0);
         Ok(())
@@ -78,6 +89,7 @@ impl<T> Queue<T> {
             return Err(invalid());
         }
         self.journal.enqueue(texts).map_err(|_| invalid())?;
+        self.unattempted = true;
         self.wire = Some(
             seal_delta(self.journal.pending().ok_or_else(invalid)?, pass).map_err(|_| invalid())?,
         );
@@ -103,6 +115,7 @@ impl<T> Queue<T> {
         }
         let head = self.journal.pending().ok_or_else(invalid)?.clone();
         self.journal.ack(&head).map_err(|_| invalid())?;
+        self.unattempted = false;
         self.wire = None;
         self.drive_id = None;
         self.outbox.remove(0);
@@ -192,6 +205,7 @@ impl<T: Serialize + DeserializeOwned + Clone> Store<T> {
                 outbox: vec![],
                 inbox: vec![],
                 wire: None,
+                unattempted: false,
                 drive_id: None,
             };
             let bytes = key.seal(scope, &state).map_err(|_| invalid())?;
@@ -265,6 +279,11 @@ mod tests {
         assert!(q
             .commit(|s| s.reserve_drive_id("other-id".to_owned()))
             .is_err());
+        q.commit(|s| {
+            s.unattempted = false;
+            Ok(())
+        })
+        .unwrap();
         let expected = q.state.wire.clone().unwrap();
         assert_eq!(q.state.journal.pending().unwrap().seq, 1);
         let file = q.path.clone();
