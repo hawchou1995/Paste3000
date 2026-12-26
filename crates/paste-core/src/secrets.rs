@@ -6,6 +6,13 @@
 use regex::Regex;
 use std::sync::OnceLock;
 
+pub const MAX_AI_TEXT: usize = 16 * 1024;
+
+/// Shared eligibility check. Selecting a row and consenting to a request remain host responsibilities.
+pub fn ai_input_allowed(text: &str) -> bool {
+    !text.trim().is_empty() && text.len() <= MAX_AI_TEXT && !contains_secret(text)
+}
+
 /// 判断文本是否包含高置信 secret/token，命中时整条剪贴板内容不入库。
 pub fn contains_secret(text: &str) -> bool {
     let value = text.trim();

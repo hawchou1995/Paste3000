@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.6.0-alpha.25] - Candidate
+
+- Review and queue text, pair devices and control scheduled sync for WebDAV, S3 and Google Drive in Preferences. Try theme and OCR settings, privacy checks and pairing in the native lab.
+
 ## [0.6.0-alpha.24] - Candidate
 
 - Authorize Google Drive for its app data folder, refresh access in memory and reuse a reserved file ID after an interrupted upload.

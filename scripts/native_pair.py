@@ -191,6 +191,26 @@ def run_one(exe, directory, host, process_index, expected):
         process.stderr.close()
 
 
+def cleanup_error(root, path, error):
+    # Python 3.12 surfaces FileNotFoundError if WebView2 removes a child after enumeration.
+    if isinstance(error, FileNotFoundError) and root in Path(path).parents:
+        return
+    raise error
+
+
+def cleanup_fixture(root):
+    shutil.rmtree(root, onexc=lambda _fn, path, err: cleanup_error(root, path, err))
+    require(not root.exists())
+
+
+def paired_orders():
+    rng = random.SystemRandom()
+    orders = [['slint','tauri'], ['tauri','slint']] * 2
+    orders.append(rng.choice(orders))
+    rng.shuffle(orders)
+    return orders
+
+
 def main():
     require(sys.platform == 'win32' and os.environ.get('GITHUB_ACTIONS') == 'true'
             and os.environ.get('RUNNER_ENVIRONMENT') == 'github-hosted'
@@ -214,9 +234,7 @@ def main():
     before = hashlib.sha256(db.read_bytes()).digest()
     stage = 'seed'
     try:
-        for cycle in range(5):
-            order = list(files)
-            random.SystemRandom().shuffle(order)
+        for cycle, order in enumerate(paired_orders()):
             result['order'].append(order)
             for host in order:
                 stage = f'{host}-{cycle}'
@@ -233,7 +251,7 @@ def main():
         (out/'failure.json').write_text(json.dumps({'stage': stage, 'error': reason}), encoding='utf-8')
         raise RuntimeError(f'Paired guest failed at {stage} ({reason})') from None
     finally:
-        shutil.rmtree(directory)
+        cleanup_fixture(directory)
     print('PASS identical database, 5 new processes and 10 in-process window reopens, 150 FTS and 5 minutes per host')
 
 

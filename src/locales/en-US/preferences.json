@@ -628,8 +628,8 @@
       "sync": {
         "configure": {
           "controlLabel": "Open sync",
-          "description": "Manually select text and encrypt locally before transfer. Imports require confirmation, skip duplicates, and never auto-upload history.",
-          "title": "Encrypted snapshots and append-only sync"
+          "description": "Save a snapshot or sync between devices. Send selected text only and review incoming items before import.",
+          "title": "Encrypted snapshots and device sync"
         }
       },
       "updates": {

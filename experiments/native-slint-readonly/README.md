@@ -91,6 +91,12 @@ Working sets include shared pages. These are isolated UI costs, separate from
 resident interaction and the full Tauri installer tests. Production profiles,
 OCR, sync, plugins and third-party account access are outside this benchmark.
 
+## Settings and resident lifecycle (alpha.25)
+
+The resident test now handles all 31 callbacks in a single Slint event loop. It records time until the first chord, then the first chord to callback, foreground confirmation and completed redraw. No initial frame or hotkey sample is discarded. The paired schedule includes both hosts in each order at least twice.
+
+The explicit --guest-settings mode uses a separate disposable profile. It applies theme tokens, changes image OCR and an exclusion rule, checks the shared AI and OCR text filters and MCP revocation condition, pairs a synthetic device, queues a sample, and verifies a saved settings file on reopen. The journal is in memory. This mode does not launch a recognition engine, call AI, grant MCP access, or contact a storage provider. Regular application settings and the opt-in cloud session remain in Tauri.
+
 ## Measurement limits
 
 The Windows workflow runs five new processes, each with two in-process

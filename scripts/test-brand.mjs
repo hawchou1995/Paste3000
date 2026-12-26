@@ -34,10 +34,17 @@ test("support, repository and release links use the official project", () => {
   assert.equal(pkg.homepage, `${project}#readme`);
   assert.equal(pkg.repository.url, `git+${project}.git`);
   assert.equal(pkg.bugs.url, `${project}/issues`);
-  for (const file of ["src-tauri/Cargo.toml", "src/constants/urls.ts", "src-tauri/src/tray/mod.rs"]) {
+  for (const file of [
+    "src-tauri/Cargo.toml",
+    "src/constants/urls.ts",
+    "src-tauri/src/tray/mod.rs",
+  ]) {
     assert.ok(read(file).includes(project), file);
   }
-  assert.doesNotMatch(read("src/pages/Update/index.tsx"), /hawchou1995\/PasteAtlas/);
+  assert.doesNotMatch(
+    read("src/pages/Update/index.tsx"),
+    /hawchou1995\/PasteAtlas/,
+  );
 });
 
 test("snapshot choices omit unsupported Netdisk and keep existing providers", () => {

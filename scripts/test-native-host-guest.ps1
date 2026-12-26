@@ -15,6 +15,13 @@ function Read-HostEvidence([string[]]$Lines) {
     $ready=$raw['readyMs']
     if(($ready -isnot [double] -and $ready -isnot [long] -and $ready -isnot [int]) -or ![double]::IsFinite($ready) -or $ready -lt 0 -or $ready -gt 120000){throw 'Bad ready duration'}
     $out['readyMs']=$ready
+    $lower=0
+    foreach($key in 'firstCallbackMs','firstForegroundMs'){
+        $v=$raw[$key]
+        if(($v -isnot [double] -and $v -isnot [long] -and $v -isnot [int]) -or ![double]::IsFinite($v) -or $v -lt $lower -or $v -gt $out.wakeMs[0]){throw 'Invalid first wake timing'}
+        $out[$key]=$v
+        $lower=$v
+    }
     if(($raw['loopStarts'] -isnot [long] -and $raw['loopStarts'] -isnot [int]) -or $raw['loopStarts'] -ne 1){throw 'Expected one resident loop'}
     $out['loopStarts']=$raw['loopStarts']
     $counts=@{unicode=15;callbacks=31;cancelled=1;suppressed=30;rows=10002;uses=3}

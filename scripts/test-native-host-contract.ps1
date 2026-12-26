@@ -1,7 +1,7 @@
 # No window, input or clipboard calls.
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'test-native-host-guest.ps1')
-$good=@{wakeMs=@(1..30);pasteMs=@(1..30);loopStarts=1;readyMs=12.5;unicode=15;callbacks=31;cancelled=1;suppressed=30;rows=10002;uses=3;reopened=$true;recopy=$true;released=$true;crossProcess=$true;extra='omit'}
+$good=@{wakeMs=@(1..30);pasteMs=@(1..30);loopStarts=1;readyMs=12.5;firstCallbackMs=0.2;firstForegroundMs=0.7;unicode=15;callbacks=31;cancelled=1;suppressed=30;rows=10002;uses=3;reopened=$true;recopy=$true;released=$true;crossProcess=$true;extra='omit'}
 $script:rejections=0
 function Read-TestHost { Read-HostEvidence @('M2_HOST '+($good | ConvertTo-Json -Compress)) }
 function Assert-Invalid {
@@ -14,6 +14,10 @@ $null=$good.Remove('loopStarts');Assert-Invalid;$good.loopStarts=1
 foreach($v in -1,120001,'12.5',$true,$false,$null,[double]::NaN,[double]::PositiveInfinity,[double]::NegativeInfinity){$good.readyMs=$v;Assert-Invalid}
 $good.readyMs=12.5
 $null=$good.Remove('readyMs');Assert-Invalid;$good.readyMs=12.5
+foreach($v in -1,1.1,'0.5',$true,$null){$good.firstForegroundMs=$v;Assert-Invalid}
+$good.firstForegroundMs=0.7
+foreach($v in -1,0.9,'0.1',$true,$null){$good.firstCallbackMs=$v;Assert-Invalid}
+$good.firstCallbackMs=0.2
 $projected=Read-TestHost
 if(!$projected.Contains('loopStarts') -or !$projected.Contains('readyMs') -or $projected.loopStarts -ne 1 -or $projected.readyMs -isnot [double] -or $projected.readyMs -ne 12.5){throw 'Missing resident loop or ready measurement'}
 $good.readyMs=0.125

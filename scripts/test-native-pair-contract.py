@@ -92,6 +92,29 @@ class Contract(unittest.TestCase):
             with self.assertRaises(ValueError):
                 pair.validate_run(lines,b'a',b'a',process_index=bad)
 
+    def test_cleanup_ignores_only_already_vanished_children(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as root:
+            folder=Path(root)/'fixture'
+            folder.mkdir()
+            vanished=folder/'webview'/'cache'
+            pair.cleanup_error(folder,vanished,FileNotFoundError())
+            for path,error in [(folder,FileNotFoundError()),(folder.parent/'other',FileNotFoundError()),
+                               (vanished,PermissionError()),(vanished,OSError())]:
+                with self.assertRaises(type(error)):
+                    pair.cleanup_error(folder,path,error)
+            pair.cleanup_fixture(folder)
+            self.assertFalse(folder.exists())
+            with self.assertRaises(FileNotFoundError):
+                pair.cleanup_fixture(folder)
+
+    def test_orders_cover_both_start_positions(self):
+        orders=pair.paired_orders()
+        self.assertEqual(len(orders),5)
+        self.assertTrue(all(sorted(item)==['slint','tauri'] for item in orders))
+        self.assertIn(sum(item[0]=='tauri' for item in orders),(2,3))
+
     def test_file_identity_and_sequence(self):
         pair.validate_run(['PAIR_SAMPLE '+json.dumps(self.sample(i)) for i in range(3)]+['PAIR_PASS'],b'a',b'a',1)
         for suffix in ([],['PAIR_PASS','PAIR_PASS'],['other']):

@@ -554,6 +554,7 @@ pub(crate) fn run() -> Result<()> {
         watchdog: Timer::default(),
     });
     let failure: Rc<RefCell<Option<Box<dyn std::error::Error>>>> = Rc::new(RefCell::new(None));
+    let first_wake = Rc::new(Cell::new(None));
     let ctx = DriverCtx {
         panel: panel.as_weak(),
         host: Rc::downgrade(&host),
@@ -573,7 +574,10 @@ pub(crate) fn run() -> Result<()> {
             failure.clone(),
             Rc::downgrade(&machine),
         );
+        let first = first_wake.clone();
+        let start = ctx.wake_start.clone();
         panel.on_wake(move || {
+            let callback_ms = millis(start.get());
             let (Some(p), Some(state), Some(machine)) =
                 (weak.upgrade(), state.upgrade(), machine.upgrade())
             else {
@@ -587,7 +591,12 @@ pub(crate) fn run() -> Result<()> {
             }
             let shown = state.borrow_mut().show(&p);
             match shown {
-                Ok(()) => p.window().request_redraw(),
+                Ok(()) => {
+                    if first.get().is_none() {
+                        first.set(Some((callback_ms, millis(start.get()))));
+                    }
+                    p.window().request_redraw();
+                }
                 Err(e) => {
                     *err.borrow_mut() = Some(e);
                     let _ = slint::quit_event_loop();
@@ -669,13 +678,14 @@ pub(crate) fn run() -> Result<()> {
     }
     rt.block_on(reopened.close());
     profile.0.close()?;
+    let (callback_ms, foreground_ms) = first_wake.get().ok_or("missing first wake")?;
     let (wake, paste, unicode, ready_ms) = {
         let m = machine.borrow();
         (m.wake.clone(), m.paste.clone(), m.unicode, m.ready_ms)
     };
     println!(
         "M2_HOST {}",
-        json!({"wakeMs":wake,"pasteMs":paste,"loopStarts":loop_starts,"readyMs":ready_ms,"unicode":unicode,"callbacks":host.callbacks,"cancelled":host.cancelled,"suppressed":host.suppressed,"rows":totals.0,"uses":totals.1,"reopened":true,"recopy":true,"released":true,"crossProcess":true})
+        json!({"wakeMs":wake,"pasteMs":paste,"loopStarts":loop_starts,"readyMs":ready_ms,"firstCallbackMs":callback_ms,"firstForegroundMs":foreground_ms,"unicode":unicode,"callbacks":host.callbacks,"cancelled":host.cancelled,"suppressed":host.suppressed,"rows":totals.0,"uses":totals.1,"reopened":true,"recopy":true,"released":true,"crossProcess":true})
     );
     Ok(())
 }

@@ -6,6 +6,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::ClipboardItemSort;
 
+/// Changing capture or exclusion policy invalidates a previously reviewed MCP grant.
+pub fn requires_mcp_revocation(before: &Settings, after: &Settings) -> bool {
+    before.clipboard.capture.image != after.clipboard.capture.image
+        || before.clipboard.capture.image_ocr != after.clipboard.capture.image_ocr
+        || before.clipboard.capture.ocr_plugins != after.clipboard.capture.ocr_plugins
+        || before.clipboard.filters != after.clipboard.filters
+}
+
 pub const WINDOW_OPEN_SELECTION_PRESERVE: &str = "preserve";
 pub const WINDOW_OPEN_SELECTION_ALL: &str = "all";
 pub const WINDOW_OPEN_GROUP_PREFIX: &str = "group:";

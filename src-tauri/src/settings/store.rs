@@ -147,11 +147,7 @@ impl SettingsStore {
         let path = self.path();
         // Revoke before committing privacy changes. If cleanup fails, do not report
         // a successful disable while old approved data remains reachable.
-        if guard.settings.clipboard.capture.image != next.clipboard.capture.image
-            || guard.settings.clipboard.capture.image_ocr != next.clipboard.capture.image_ocr
-            || guard.settings.clipboard.capture.ocr_plugins != next.clipboard.capture.ocr_plugins
-            || guard.settings.clipboard.filters != next.clipboard.filters
-        {
+        if paste3000_core::settings::requires_mcp_revocation(&guard.settings, &next) {
             self.revoke_mcp()?;
         }
         write_atomic(&path, &next)?;

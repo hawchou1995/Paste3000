@@ -100,6 +100,7 @@ export const TAURI_COMMAND = {
   SKIP_UPDATE_VERSION: "skip_update_version",
   START_DRAG_CLIPBOARD_ITEM: "start_drag_clipboard_item",
   SUSPEND_GLOBAL_SHORTCUTS: "suspend_global_shortcuts",
+  SYNC_SESSION: "sync_session",
   TAKE_PENDING_BACKUP: "take_pending_backup",
   TAKE_PENDING_PREFERENCE_HIGHLIGHT: "take_pending_preference_highlight",
   TOGGLE_CLIPBOARD_ITEM_FAVORITE: "toggle_clipboard_item_favorite",

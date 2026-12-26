@@ -10,6 +10,8 @@ mod guest_formats;
 #[cfg(windows)]
 mod guest_hotkey;
 #[cfg(windows)]
+mod guest_settings;
+#[cfg(windows)]
 #[path = "../../host-benchmark/bench.rs"]
 mod bench;
 mod reader;
@@ -242,6 +244,8 @@ fn main()->Result<(),Box<dyn Error>>{
             tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(reader::contract())
         }
         [mode] if mode=="--guest-ui"=>guest_ui(),
+        #[cfg(windows)]
+        [mode] if mode=="--guest-settings"=>guest_settings::run(),
         #[cfg(windows)]
         [mode] if mode=="--guest-capture" || mode=="--guest-capture-soak" => {
             capture::run(started, mode=="--guest-capture-soak")

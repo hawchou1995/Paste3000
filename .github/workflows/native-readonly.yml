@@ -1,7 +1,7 @@
 name: Paste3000 native Slint guest
 on:
   push:
-    branches: [feat/paste3000-native-alpha.21]
+    branches: [feat/paste3000-native-alpha.25]
   workflow_dispatch:
 permissions:
   contents: read
@@ -51,7 +51,7 @@ jobs:
           $exe=Resolve-Path experiments/native-slint-readonly/target/release/paste3000-native-readonly.exe
           & $exe --guest-contract
           if ($LASTEXITCODE -ne 0) { throw 'Native readonly fixture contract failed' }
-          foreach ($mode in @('--guest-contract','--guest-ui','--guest-capture','--guest-capture-soak','--guest-existing','--guest-interaction','--guest-resident','--guest-editor-child','--guest-pair-seed','--guest-pair','--guest-pair-soak','--guest-publish-html','--guest-publish-rtf','--guest-publish-image','--guest-publish-file')) {
+          foreach ($mode in @('--guest-contract','--guest-ui','--guest-settings','--guest-capture','--guest-capture-soak','--guest-existing','--guest-interaction','--guest-resident','--guest-editor-child','--guest-pair-seed','--guest-pair','--guest-pair-soak','--guest-publish-html','--guest-publish-rtf','--guest-publish-image','--guest-publish-file')) {
             $rejected=Start-Process -FilePath $exe.Path -ArgumentList @($mode,'production.db') -Wait -PassThru -WindowStyle Hidden
             if ($rejected.ExitCode -eq 0) { throw 'Unexpected external path accepted' }
           }
@@ -65,6 +65,16 @@ jobs:
         with:
           name: Paste3000-native-readonly-report
           path: ${{ runner.temp }}/paste3000-native-readonly-report/
+          if-no-files-found: error
+      - name: Exercise native settings and verify private profile reload
+        shell: pwsh
+        run: ./scripts/test-native-readonly-guest.ps1 -Settings -Exe experiments/native-slint-readonly/target/release/paste3000-native-readonly.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Paste3000-native-settings-report
+          path: |
+            ${{ runner.temp }}/paste3000-native-settings-report/settings.json
+            ${{ runner.temp }}/paste3000-native-settings-report/native-1.png
           if-no-files-found: error
       - name: Check redacted capture failure diagnostics
         shell: pwsh

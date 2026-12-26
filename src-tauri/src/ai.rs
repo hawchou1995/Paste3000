@@ -13,7 +13,7 @@ use crate::clipboard::contains_secret;
 use crate::core::{AppError, Result};
 use crate::settings::Language;
 
-const MAX_TEXT: usize = 16 * 1024;
+use paste3000_core::secrets::{ai_input_allowed, MAX_AI_TEXT as MAX_TEXT};
 const MAX_RESPONSE: usize = 256 * 1024;
 const MAX_PROMPT: usize = 1024;
 const HANDOFF_SUFFIX: &str = ".pasteatlas-mcp.json";
@@ -71,7 +71,7 @@ pub async fn selected_text(pool: &SqlitePool, id: &str) -> Result<Option<String>
 }
 
 fn validate_text(text: &str) -> std::result::Result<(), AiError> {
-    if text.trim().is_empty() || text.len() > MAX_TEXT || contains_secret(text) {
+    if !ai_input_allowed(text) {
         return Err(AiError::Input);
     }
     Ok(())

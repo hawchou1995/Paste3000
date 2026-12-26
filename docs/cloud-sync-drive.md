@@ -1,13 +1,16 @@
-# Google Drive snapshot transport
+# Google Drive for Paste3000
 
-This release adds a manual, bounded Google Drive adapter to the existing encrypted
-snapshot transport. It does not register a third-party app, sign in to a user's
-account, obtain or refresh tokens, or activate automatic cloud transfer. To use
-it after it is wired into the reviewed native command, a user needs their own
-registered OAuth client and a current, explicitly authorized
-`https://www.googleapis.com/auth/drive.appdata` access token. Do not use another
-application's credentials or broader Drive scope. Enter credentials only in
-the app's approved one-shot credential field, not logs/chat/config files.
+## Device sync
+
+Use **Device sync → Google Drive** with a registered Google Desktop OAuth client in a project with Drive API access. Use the same client and account on both devices. Enter the desktop client ID and its client secret if required. Approve access through the system browser. Paste3000 requests only the drive.appdata scope. The client validates the loopback callback, state and PKCE exchange. It uses the application-specific Drive area and reads only the permission ID from the account metadata to isolate local queues.
+
+Access and refresh tokens are held in memory until disconnect or exit. The client refreshes shortly before expiry. If consent is revoked, disconnect and authorize again. Disconnecting locally does not revoke the grant on Google's site. Credentials should never be pasted into issue reports, logs or chat.
+
+Each incremental transfer has a separate marker and device sequence. Before the first create, Paste3000 saves a reserved Google file ID in the encrypted journal. When a request is interrupted, it checks the remote data and reuses the same ID. Ambiguous names and incomplete searches never select an arbitrary file.
+
+## Manual snapshots
+
+The original one-shot form accepts only a current, explicitly authorized token for drive.appdata. It never starts a background transfer.
 The adapter cannot independently verify the scope or client that issued a
 manually supplied bearer token; its own requests are restricted to the hidden
 application data space. A token issued to a different registered client cannot
@@ -33,12 +36,14 @@ access the same hidden app data. No token or refresh token is persisted.
   search guide linked below; live authorization and provider behavior remain
   unverified. Syntax/metadata checks are not decryption; authentication and
   import review are enforced by the shared snapshot core.
-- The only Google endpoints are `www.googleapis.com` official Drive v3 file
+- For these one-shot snapshots the only Google endpoints are `www.googleapis.com` official Drive v3 file
   and upload resources, used by the shared HTTPS/no-proxy/no-redirect client.
   The Authorization header is marked sensitive, and failures do not include
   the response body or access token. The UI must never persist the credential.
 
-Official references:
+## Official references
+
+- [Pre-generated file IDs](https://developers.google.com/workspace/drive/api/reference/rest/v3/files/generateIds)
 - [Application-specific data](https://developers.google.com/workspace/drive/api/guides/appdata)
 - [Multipart uploads](https://developers.google.com/workspace/drive/api/guides/manage-uploads)
 - [Drive file searches](https://developers.google.com/workspace/drive/api/guides/search-files)

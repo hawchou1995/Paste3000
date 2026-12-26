@@ -668,6 +668,53 @@ export const cloudSyncImport = (
     { location, passphrase, targetGroupId: targetGroupId ?? null },
   );
 
+export type SyncDestination =
+  | { kind: "webDav"; endpoint: string; username: string; password: string }
+  | {
+      kind: "s3";
+      endpoint: string;
+      bucket: string;
+      region: string;
+      keyId: string;
+      secret: string;
+      sessionToken?: string;
+    }
+  | { kind: "drive"; clientId: string; clientSecret: string };
+
+export type SyncRequest =
+  | { kind: "status" | "run" | "disconnect" | "discard" }
+  | { kind: "connect"; remote: SyncDestination; passphrase: string }
+  | { kind: "pair" | "revoke"; peer: string }
+  | { kind: "automatic"; enabled: boolean }
+  | { kind: "enqueue"; items: McpReviewedItem[] }
+  | { kind: "review"; targetGroupId: string | null };
+
+export interface SyncStatus {
+  connected: boolean;
+  automatic: boolean;
+  device: string;
+  peers: string[];
+  pending: number;
+  incoming: number;
+  provider: SyncDestination["kind"] | "";
+  last:
+    | "idle"
+    | "connected"
+    | "queued"
+    | "synced"
+    | "received"
+    | "offline"
+    | "conflict"
+    | "review"
+    | "blocked"
+    | "stopped";
+}
+
+export const syncSession = (action: SyncRequest) =>
+  call<SyncStatus>(TAURI_COMMAND.SYNC_SESSION, "commands:labels.cloudSync", {
+    action,
+  });
+
 export interface McpProposalReview {
   proposal: McpProposal;
   items: McpSharedItem[];

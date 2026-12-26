@@ -1,4 +1,4 @@
-param([Parameter(Mandatory=$true)][string]$Exe)
+param([Parameter(Mandatory=$true)][string]$Exe, [switch]$Settings)
 $ErrorActionPreference='Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') { throw 'Disposable guest only.' }
 if (![Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -eq 0) { throw 'No interactive guest session.' }
@@ -23,24 +23,34 @@ public static class NativeReadonlyWindow {
 "@
 [NativeReadonlyWindow]::SetProcessDPIAware() | Out-Null
 $exePath=(Resolve-Path -LiteralPath $Exe).Path
-$out=Join-Path $env:RUNNER_TEMP 'paste3000-native-readonly-report'
+$reportName='paste3000-native-readonly-report'
+$mode='--guest-ui'
+$readyText='SCREENSHOT_READY'
+$scales=@('1','1.25','1.5')
+if ($Settings) {
+ $reportName='paste3000-native-settings-report'
+ $mode='--guest-settings'
+ $readyText='SETTINGS_READY'
+ $scales=@('1')
+}
+$out=Join-Path $env:RUNNER_TEMP $reportName
 if(Test-Path -LiteralPath $out) { throw "Report directory already exists" }
 New-Item -ItemType Directory -Path $out | Out-Null
 $results=@()
 $oldScale=$env:SLINT_SCALE_FACTOR
 try {
- foreach ($factor in @('1','1.25','1.5')) {
+ foreach ($factor in $scales) {
   $env:SLINT_SCALE_FACTOR=$factor
   $tag=$factor.Replace('.','_')
-  $log=Join-Path $out "ui-$tag.log"
-  $err=Join-Path $out "ui-$tag.err"
-  $p=Start-Process -FilePath $exePath -ArgumentList '--guest-ui' -WindowStyle Hidden -PassThru -RedirectStandardOutput $log -RedirectStandardError $err
+  $log=Join-Path $env:RUNNER_TEMP "$reportName-$tag.log"
+  $err=Join-Path $env:RUNNER_TEMP "$reportName-$tag.err"
+  $p=Start-Process -FilePath $exePath -ArgumentList $mode -WindowStyle Hidden -PassThru -RedirectStandardOutput $log -RedirectStandardError $err
   try {
    $sw=[Diagnostics.Stopwatch]::StartNew()
    do {
     Start-Sleep -Milliseconds 100
     $p.Refresh()
-    $ready=(Test-Path -LiteralPath $log) -and (Select-String -LiteralPath $log -SimpleMatch 'SCREENSHOT_READY' -Quiet)
+    $ready=(Test-Path -LiteralPath $log) -and (Select-String -LiteralPath $log -SimpleMatch $readyText -Quiet)
    } while(!$ready -and !$p.HasExited -and $sw.Elapsed.TotalSeconds -lt 90)
    if(!$ready -or $p.HasExited){ throw "Native UI failed to reach screenshot stage factor=$factor" }
    $p.Refresh(); $hwnd=$p.MainWindowHandle
@@ -83,12 +93,35 @@ try {
    $modules=@((Get-Process -Id $p.Id).Modules|ForEach-Object{$_.ModuleName})
    if($modules -match 'WebView2Loader|EmbeddedBrowserWebView'){throw 'Unexpected WebView module'}
    if(!$p.WaitForExit(30000)){throw 'Native UI failed to exit'}
-   if($p.ExitCode -ne 0 -or !(Select-String -LiteralPath $log -SimpleMatch 'PASS UI readonly fixture bytes unchanged' -Quiet)){throw 'Native UI did not close with intact fixture'}
+   if ($p.ExitCode -ne 0) {throw 'Isolated window failed'}
+   if ($Settings) {
+    $matchesFound=@(Select-String -LiteralPath $log -Pattern '^SETTINGS_PASS ')
+    if ($matchesFound.Count -ne 1) {throw 'Missing settings completion'}
+    $raw=$matchesFound[0].Line.Substring(14) | ConvertFrom-Json -AsHashtable
+    $summary=[ordered]@{clientWidth=$w;clientHeight=$h;pixelColors=$colors.Count;workAreaContainsClient=$true;foregroundVerified=$true;webviewDescendants=0;webviewModules=0}
+    foreach ($k in 'guestOnly','syntheticOnly','settingsModelBound','atomicWriteUsed','themeTokensBound','syncJournalBound','journalValid','persistedMatchesDisk') {
+     if ($raw[$k] -isnot [bool] -or !$raw[$k]) {throw "Missing settings evidence $k"}
+     $summary[$k]=$true
+    }
+    foreach ($k in 'syncTransportConnected','syncJournalSidecarPersisted','aiNetworkConnected','mcpShareAuthorized','ocrRuntimeInvoked','osSideEffectsApplied','finalImageOcr') {
+     if ($raw[$k] -isnot [bool] -or $raw[$k]) {throw "Unexpected settings capability $k"}
+     $summary[$k]=$false
+    }
+    $counts=@{finalTheme=2;appliedUpdates=6;rejectedUpdates=0;mcpRevokeTriggers=2;reopensVerified=1;savesVerified=1;privacyProbesPassed=1;syncProbesPassed=1;trustedPeers=1;pendingBatches=1}
+    foreach ($k in $counts.Keys) {
+     if (($raw[$k] -isnot [int] -and $raw[$k] -isnot [long]) -or $raw[$k] -ne $counts[$k]) {throw "Settings measurement failed $k"}
+     $summary[$k]=$raw[$k]
+    }
+    $summary|ConvertTo-Json|Set-Content -LiteralPath (Join-Path $out 'settings.json') -Encoding utf8
+    Write-Output 'PASS Slint settings save, reload, theme, privacy and queue receipts'
+    return
+   }
+   if(!(Select-String -LiteralPath $log -SimpleMatch 'PASS UI readonly fixture bytes unchanged' -Quiet)){throw 'Native UI did not close with intact fixture'}
    $results += [ordered]@{requestedSlintScale=$factor;clientWidth=$w;clientHeight=$h;clientX=$point.x;clientY=$point.y;workArea=@($mi.rcWork.left,$mi.rcWork.top,$mi.rcWork.right,$mi.rcWork.bottom);workAreaContainsClient=$true;pixelColors=$colors.Count;processNames=$names;webviewDescendants=0;webviewModules=0;callbackContract=$true;fixtureUnchanged=$true}
   } finally {
    $p.Refresh()
    if(!$p.HasExited){Stop-Process -Id $p.Id -Force;$p.WaitForExit()}
-   if(Test-Path -LiteralPath $err){Get-Content -LiteralPath $err}
+   Remove-Item -LiteralPath $err,$log -ErrorAction SilentlyContinue
   }
  }
  $base=$results[0]; $scaled=$true

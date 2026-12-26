@@ -100,7 +100,24 @@ test("sync is lazy and keeps unsupported providers unavailable", () => {
   for (const kind of ["local", "webDav", "s3", "drive"]) {
     assert.ok(modal.includes(`kind: "${kind}"`));
   }
-  assert.match(modal, /disabled: true,[^{}]*value: "baidu"/);
+  const panel = read("src/pages/Preference/components/SyncSessionPanel.tsx");
+  assert.doesNotMatch(modal + panel, /baidu|百度网盘/i);
+  assert.doesNotMatch(panel, /localStorage|sessionStorage/);
+  assert.match(schema, /officialOcrPlugin\("baidu"\)/);
+  assert.match(modal, /SyncSessionPanel/);
+  for (const kind of [
+    "connect",
+    "disconnect",
+    "pair",
+    "revoke",
+    "run",
+    "automatic",
+    "enqueue",
+    "review",
+    "discard",
+  ]) {
+    assert.ok(panel.includes(`kind: "${kind}"`), kind);
+  }
   assert.doesNotMatch(modal, /localStorage|sessionStorage|useEffect/);
   const native = read("src-tauri/src/commands/cloud_sync.rs");
   assert.match(native, /reviewed_sync_items/);

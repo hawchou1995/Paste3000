@@ -358,6 +358,30 @@ jobs:
             integrations/ocr-paddle/paste3000-ocr-*.zip
           if-no-files-found: warn
 
+  sync-preferences-guest:
+    if: ${{ !inputs.paddle_worker && !inputs.paddle_ui && !inputs.image_selection_ui && !inputs.storage_recovery_replay_run }}
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm install -g pnpm@10.33.1
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Test encrypted sync preferences in Edge with synthetic IPC
+        shell: pwsh
+        run: |
+          $dir=Join-Path $env:RUNNER_TEMP 'sync-browser'
+          npm install --prefix $dir --ignore-scripts --no-audit --no-fund playwright@1.56.1
+          if ($LASTEXITCODE -ne 0) { throw 'Missing guest Playwright' }
+          $env:PLAYWRIGHT_MODULE=Join-Path $dir 'node_modules/playwright/index.mjs'
+          node scripts/test-sync-ui.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Paste3000-sync-preferences-report
+          path: ${{ runner.temp }}/paste3000-sync-ui/
+          if-no-files-found: error
   image-selection-browser-fixture:
     if: ${{ github.event_name == 'pull_request' || inputs.image_selection_ui }}
     runs-on: ubuntu-24.04
