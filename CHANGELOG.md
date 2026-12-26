@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.6.0-alpha.22] - Candidate
+
+- Add an encrypted per-device queue with durable retry, replay checks and explicit import review.
+
 ## [0.6.0-alpha.21] - Candidate
 
 - Use the Paste3000 repository for support and signed updates. Remove the inactive Netdisk option and keep Baidu OCR. Measure startup and repeated hotkeys in one native guest event loop.

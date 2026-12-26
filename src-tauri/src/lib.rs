@@ -17,6 +17,7 @@ mod menu;
 mod mouse;
 mod ocr;
 mod settings;
+mod sync_store;
 mod sync_s3;
 mod sync_drive;
 mod shortcut;

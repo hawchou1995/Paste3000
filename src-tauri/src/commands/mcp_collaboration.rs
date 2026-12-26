@@ -2,7 +2,6 @@ use std::{
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
-    sync::OnceLock,
 };
 
 use serde::{Deserialize, Serialize};
@@ -23,7 +22,6 @@ const PROPOSAL_FORMAT: &str = "pasteatlas.mcp-proposal.v1";
 const TTL_MS: i64 = 10 * 60 * 1000;
 const MAX_BYTES: usize = 64 * 1024;
 const MAX_ITEMS: usize = 8;
-const MAX_ITEM_BYTES: usize = 512;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -196,13 +194,7 @@ fn bounded(value: &str, max: usize) -> bool {
 pub(crate) fn sync_safe_text(value: &str) -> bool { safe_text(value) }
 
 fn safe_text(value: &str) -> bool {
-    static RE: OnceLock<regex::Regex> = OnceLock::new();
-    if !bounded(value, MAX_ITEM_BYTES) || contains_secret(value) {
-        return false;
-    }
-    !RE.get_or_init(|| regex::Regex::new(
-        r"(?i)[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\x{200b}-\x{200f}\x{202a}-\x{202e}\x{2060}-\x{206f}\x{feff}]|\b\d{4,8}\b|\b(?:otp|verification code|one[ -]?time|passcode|password|passwd|secret|token|api[ _-]?key|bearer|cookie|authorization|recovery code|pin)\b|验证码|密码|口令|密钥|凭据|authorization|-----BEGIN|\b(?:sk-|ghp_|github_pat_|AKIA|ASIA|xox[baprs]-)[A-Za-z0-9_-]{8,}|\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"
-    ).expect("fixed safe preview pattern")).is_match(value)
+    paste3000_core::sync_cipher::safe_text(value)
 }
 
 fn safe_source(id: &str, name: &str, excluded: &[String]) -> bool {
