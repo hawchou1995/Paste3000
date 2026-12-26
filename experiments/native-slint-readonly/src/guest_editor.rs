@@ -316,13 +316,20 @@ impl GuestEditor {
     }
 }
 
+fn editor_focus_child<T>(frame: T, child: impl Fn(T, &str) -> Option<T>) -> Option<T> {
+    let container = child(frame, "STATIC")?;
+    child(container, "EDIT")
+}
+
 unsafe extern "system" fn editor_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> isize {
     // The disposable editor behaves like a normal single-document app. When
     // Windows reactivates its frame, restore focus to its own child EDIT only.
     use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowExW, WM_SETFOCUS};
     if msg == WM_SETFOCUS {
-        let edit = unsafe { FindWindowExW(hwnd, ptr::null_mut(), windows_sys::w!("EDIT"), ptr::null()) };
-        if !edit.is_null() {
+        if let Some(edit) = editor_focus_child(hwnd, |parent, class| {
+            let found = unsafe { FindWindowExW(parent, ptr::null_mut(), wide(class).as_ptr(), ptr::null()) };
+            (!found.is_null()).then_some(found)
+        }) {
             unsafe { SetFocus(edit); }
             return 0;
         }
@@ -444,6 +451,19 @@ mod tests {
         assert!(!owned_sequence_matches(true, 41, 42));
         assert!(!owned_sequence_matches(true, 43, 42));
         assert!(!owned_sequence_matches(true, 0, 42));
+    }
+
+    #[test]
+    fn reactivation_finds_the_nested_editor_and_never_searches_outside_its_frame() {
+        let child = |parent, class: &str| match (parent, class) {
+            (1, "STATIC") => Some(2),
+            (2, "EDIT") => Some(3),
+            (4, "EDIT") => Some(5),
+            _ => None,
+        };
+        assert_eq!(editor_focus_child(1, child), Some(3));
+        assert_eq!(editor_focus_child(4, child), None);
+        assert_eq!(editor_focus_child(0, child), None);
     }
 
     #[test]

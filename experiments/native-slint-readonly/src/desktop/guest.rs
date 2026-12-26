@@ -149,7 +149,15 @@ pub(super) fn start(p: &DesktopPanel, host: &Shared, root: PathBuf) -> Result<Pr
         match state.step(&p,&shared) {
             Ok(false) => (),
             Ok(true) => { done.set(true); p.invoke_exit_app(); },
-            Err(_) => { eprintln!("DESKTOP_STAGE {}",state.phase); p.invoke_exit_app(); }
+            Err(_) => {
+                eprintln!("DESKTOP_STAGE {}",state.phase);
+                if state.phase == 6 {
+                    let editor = state.peer.as_ref().is_some_and(|peer| peer.target.focused());
+                    eprintln!("DESKTOP_PASTE hidden={} original={} delivered={}",
+                        !p.window().is_visible(), editor, shared.borrow().pasted == 1);
+                }
+                p.invoke_exit_app();
+            }
         }
     });
     Ok(Probe {timer,complete})

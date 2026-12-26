@@ -96,6 +96,8 @@ function Wait-Ready([Diagnostics.Process]$Process, [string]$Root, [int]$TimeoutM
         if ($Process.HasExited) {
             $stage = [regex]::Match($Process.StageLog.Result, '(?m)^DESKTOP_STAGE ([0-9]{1,2})\r?$')
             if ($stage.Success) { [Console]::Error.WriteLine('DESKTOP_STAGE ' + $stage.Groups[1].Value) }
+            $paste = [regex]::Match($Process.StageLog.Result, '(?m)^DESKTOP_PASTE hidden=(true|false) original=(true|false) delivered=(true|false)\r?$')
+            if ($paste.Success) { [Console]::Error.WriteLine($paste.Value.Trim()) }
             return 'exited'
         }
         Start-Sleep -Milliseconds 100
