@@ -109,6 +109,44 @@ class Contract(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 pair.cleanup_fixture(folder)
 
+    @unittest.skipUnless(pair.sys.platform == 'win32', 'Windows sharing violation')
+    def test_cleanup_retries_a_webview_file_until_its_writer_closes(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as root:
+            fixture = Path(root) / 'fixture'
+            sessions = fixture / 'pair-webview-test' / 'EBWebView' / 'Default' / 'EdgeSessions'
+            sessions.mkdir(parents=True)
+            log = sessions / 'SessionRestoreLog'
+            with log.open('wb') as writer:
+                def release(delay):
+                    self.assertGreater(delay, 0)
+                    self.assertTrue(log.exists())
+                    writer.close()
+                with patch.object(pair.time, 'sleep', side_effect=release) as retry:
+                    pair.cleanup_fixture(fixture)
+                    retry.assert_called_once()
+            self.assertFalse(fixture.exists())
+
+    def test_cleanup_bounds_sharing_retries_and_rejects_access_denied(self):
+        from unittest.mock import patch
+        from pathlib import Path
+        for code in (32, 5):
+            error = PermissionError('fixture in use')
+            error.winerror = code
+            with patch.object(pair.shutil, 'rmtree', side_effect=error) as remove, \
+                    patch.object(pair.time, 'sleep') as pause:
+                with self.assertRaises(PermissionError) as caught:
+                    pair.cleanup_fixture(Path('fixture'))
+                self.assertIs(caught.exception, error)
+                self.assertEqual(remove.call_count, pause.call_count + 1)
+                if code == 32:
+                    self.assertGreater(pause.call_count, 0)
+                    self.assertLessEqual(sum(c.args[0] for c in pause.call_args_list), 10)
+                else:
+                    pause.assert_not_called()
+
     def test_orders_cover_both_start_positions(self):
         orders=pair.paired_orders()
         self.assertEqual(len(orders),5)

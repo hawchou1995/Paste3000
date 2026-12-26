@@ -199,7 +199,18 @@ def cleanup_error(root, path, error):
 
 
 def cleanup_fixture(root):
-    shutil.rmtree(root, onexc=lambda _fn, path, err: cleanup_error(root, path, err))
+    # WebView2 may still be flushing SessionRestoreLog after the host exits.
+    # Retry only sharing violations, never a missing root or an access denial.
+    delays = iter((0.05, 0.1, 0.2, 0.4, 0.8, 1, 1, 1.5, 2, 2))
+    while True:
+        try:
+            shutil.rmtree(root, onexc=lambda _fn, path, err: cleanup_error(root, path, err))
+            break
+        except PermissionError as error:
+            delay = next(delays, None)
+            if getattr(error, 'winerror', None) != 32 or delay is None:
+                raise
+            time.sleep(delay)
     require(not root.exists())
 
 
