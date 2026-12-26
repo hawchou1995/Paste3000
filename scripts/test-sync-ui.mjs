@@ -1,9 +1,9 @@
 // Hosted Windows only. The fixture uses the real preferences components and synthetic IPC.
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { createServer } from "vite";
+import { build, preview } from "vite";
 
 const {
   GITHUB_ACTIONS,
@@ -21,10 +21,21 @@ if (
 const { chromium } = await import(pathToFileURL(PLAYWRIGHT_MODULE).href);
 const out = join(RUNNER_TEMP, "paste3000-sync-ui");
 await mkdir(out);
-const server = await createServer({
-  server: { hmr: false, host: "127.0.0.1", port: 0, strictPort: false },
+// Build first so the initial navigation includes UnoCSS for the lazy preferences chunk.
+const outDir = join(RUNNER_TEMP, "paste3000-sync-build");
+await build({
+  build: {
+    emptyOutDir: false,
+    outDir,
+    rollupOptions: { input: resolve("scripts/sync-fixture/index.html") },
+    target: "esnext",
+  },
+  publicDir: false,
 });
-await server.listen();
+const server = await preview({
+  build: { outDir },
+  preview: { host: "127.0.0.1", port: 0, strictPort: false },
+});
 const base = `http://127.0.0.1:${server.httpServer.address().port}`;
 const browser = await chromium.launch({ channel: "msedge", headless: true });
 const proofs = [];
@@ -132,7 +143,27 @@ try {
         exact: true,
       })
       .waitFor();
+    stage = `layout-${lang}`;
     const dialog = page.getByRole("dialog");
+    const device = page.getByText("ec6d9196-8cf6-486c-ad23-70e243dcb090", {
+      exact: true,
+    });
+    const spacing = await device.evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      const before = el.previousElementSibling.getBoundingClientRect();
+      const after = el.nextElementSibling.getBoundingClientRect();
+      return Math.floor(
+        Math.min(box.top - before.bottom, after.top - box.bottom),
+      );
+    });
+    assert.ok(
+      spacing >= 6,
+      "The device ID must have its own line and separation",
+    );
+    const gap = await timer.evaluate((el) =>
+      Number.parseFloat(getComputedStyle(el.parentElement).columnGap),
+    );
+    assert.ok(gap >= 4, "Timer and label must be separated");
     await dialog.screenshot({
       animations: "disabled",
       path: join(out, `${lang}.png`),
@@ -161,7 +192,16 @@ try {
       "disconnect",
     ]);
     assert.equal(errors + external, 0);
-    proofs.push({ errors, external, lang, ops, syntheticIPC: true, width });
+    proofs.push({
+      errors,
+      external,
+      gap,
+      lang,
+      ops,
+      spacing,
+      syntheticIPC: true,
+      width,
+    });
     await page.close();
   }
   await writeFile(join(out, "ui.json"), JSON.stringify(proofs));
