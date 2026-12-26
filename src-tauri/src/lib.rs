@@ -17,6 +17,8 @@ mod menu;
 mod mouse;
 mod ocr;
 mod settings;
+mod sync_exchange;
+mod sync_remote;
 mod sync_store;
 mod sync_s3;
 mod sync_drive;
@@ -192,6 +194,7 @@ pub fn run() {
     let startup_result = startup.0.subscribe();
     let builder = tauri::Builder::default()
         .manage(startup)
+        .manage(commands::SyncHub::default())
         .plugin(tauri_plugin_single_instance::init(
             |app_handle, argv, _cwd| {
                 // Windows single-instance 2.4.2 calls this synchronously from WM_COPYDATA.
@@ -252,6 +255,7 @@ pub fn run() {
         commands::mcp_preview_items,
         commands::cloud_sync_export,
         commands::cloud_sync_import,
+        commands::sync_session,
         commands::mcp_apply_move,
         commands::mcp_read_proposal,
         commands::mcp_finish_proposal,

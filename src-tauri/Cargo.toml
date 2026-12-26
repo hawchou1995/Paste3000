@@ -1,6 +1,6 @@
 [package]
 name = "PasteAtlas"
-version = "0.6.0-alpha.22"
+version = "0.6.0-alpha.23"
 description = "Paste3000: local-first clipboard workbench"
 authors = ["ayangweb (upstream)", "HawChow"]
 license = "Apache-2.0"
@@ -45,7 +45,7 @@ base64 = "0.22"
 clipboard-rs = "0.3"
 uuid = { version = "1", features = ["v4"] }
 regex = "1"
-tokio = { version = "1", features = ["time", "sync"] }
+tokio = { version = "1", features = ["time", "sync", "rt", "macros"] }
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-single-instance = "2"
 tauri-plugin-opener = "2"

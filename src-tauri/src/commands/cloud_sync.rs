@@ -40,14 +40,14 @@ impl SyncLocation {
     }
 }
 
-fn require_preference(window: &WebviewWindow) -> Result<()> {
+pub(super) fn require_preference(window: &WebviewWindow) -> Result<()> {
     if window.label() != crate::window::PREFERENCE_WINDOW_LABEL {
         return Err(AppError::Clipboard("Preference window required".into()));
     }
     Ok(())
 }
 
-fn confirm(app: &AppHandle, message: String) -> bool {
+pub(super) fn confirm(app: &AppHandle, message: String) -> bool {
     app.dialog().message(message)
         .title("Paste3000 · Encrypted sync / 加密同步")
         .kind(MessageDialogKind::Warning)

@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.6.0-alpha.23] - Candidate
+
+- Add opt-in scheduled WebDAV and S3-compatible transfers. Send reviewed text only and keep incoming batches separate until approved.
+
 ## [0.6.0-alpha.22] - Candidate
 
 - Add an encrypted per-device queue with durable retry, replay checks and explicit import review.

@@ -184,6 +184,8 @@ async fn switch_storage_location(
         crate::core::paths::validate_storage_target(&target)?;
     }
 
+    let sync = app.state::<super::SyncHub>();
+    let _disconnected = sync.stop_for_change().await;
     let _pause_guard = pause_watcher(&app);
     let switch_error = Arc::new(Mutex::new(None::<String>));
     let switch_error_for_task = switch_error.clone();
@@ -234,7 +236,7 @@ async fn switch_storage_location(
 
     Ok(ChangeStorageLocationResult {
         location: crate::core::paths::storage_location(&app)?,
-        storage_usage: get_storage_usage(app).await?,
+        storage_usage: get_storage_usage(app.clone()).await?,
     })
 }
 

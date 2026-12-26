@@ -82,5 +82,7 @@ pub async fn import_history_backup(
     input: ImportHistoryBackupInput,
     options: ImportHistoryBackupOptions,
 ) -> Result<ImportHistoryBackupResult> {
+    let sync = tauri::Manager::state::<super::SyncHub>(&app);
+    let _disconnected = sync.stop_for_change().await;
     crate::backup::import_history_backup(&app, &db, input, options).await
 }

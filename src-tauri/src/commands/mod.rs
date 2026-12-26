@@ -14,6 +14,7 @@ mod ocr;
 mod onboarding;
 mod settings;
 mod storage;
+mod sync_session;
 pub mod update;
 mod window;
 
@@ -33,5 +34,6 @@ pub use ocr::*;
 pub use onboarding::*;
 pub use settings::*;
 pub use storage::*;
+pub(crate) use sync_session::*;
 pub use update::*;
 pub use window::*;
