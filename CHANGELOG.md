@@ -3,6 +3,7 @@
 ## [0.6.0-alpha.26] - Candidate
 
 - Opt in to a resident Slint panel on Windows with capture off by default. Improve first activation and test database seeding. Exchange encrypted text snapshots through the Android companion’s system file picker.
+- Android build 2 prevents deleted shares from reappearing when the screen rotates.
 
 ## [0.6.0-alpha.25] - Candidate
 

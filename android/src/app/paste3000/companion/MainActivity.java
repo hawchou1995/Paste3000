@@ -109,7 +109,12 @@ public final class MainActivity extends Activity {
         configureWindow();
         buildUi();
         renderItems();
-        handleIncomingIntent(getIntent());
+        // Android may restore a fresh copy of the original share after deletion.
+        Intent launch = getIntent();
+        setIntent(new Intent());
+        if (savedInstanceState == null) {
+            handleIncomingIntent(launch);
+        }
     }
 
     @SuppressWarnings("deprecation")
@@ -566,7 +571,6 @@ public final class MainActivity extends Activity {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        setIntent(intent);
         handleIncomingIntent(intent);
     }
 

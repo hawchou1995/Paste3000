@@ -6,6 +6,8 @@ New-Item -ItemType Directory $work | Out-Null
 $env:CARGO_TARGET_DIR = Join-Path $work 'target'
 $env:JAVA_TOOL_OPTIONS = '-Dfile.encoding=UTF-8'
 try {
+    python -B android/test_share.py $work
+    if ($LASTEXITCODE -ne 0) { throw 'Share lifecycle failed' }
     cargo build --locked --release --manifest-path android/bridge/Cargo.toml
     if ($LASTEXITCODE -ne 0) { throw 'JNI build failed' }
     $legacy = [regex]::Match((Get-Content -Raw crates/paste-core/tests/portable_snapshot.rs), 'const LEGACY: &str = "([0-9a-f]+)";')
