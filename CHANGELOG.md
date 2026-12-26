@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.6.0-alpha.24] - Candidate
+
+- Authorize Google Drive for its app data folder, refresh access in memory and reuse a reserved file ID after an interrupted upload.
+
 ## [0.6.0-alpha.23] - Candidate
 
 - Add opt-in scheduled WebDAV and S3-compatible transfers. Send reviewed text only and keep incoming batches separate until approved.

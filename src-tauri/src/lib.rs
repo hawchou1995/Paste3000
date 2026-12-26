@@ -8,6 +8,7 @@ mod commands;
 mod core;
 mod db;
 mod drag_out;
+mod drive_login;
 mod i18n;
 #[cfg(target_os = "windows")]
 mod keyboard;

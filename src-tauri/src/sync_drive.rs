@@ -1,4 +1,4 @@
-//! Manual Google Drive appDataFolder transport. No account sign-in or token storage.
+//! Google Drive appDataFolder transport for snapshots and per-device streams.
 //! Called only after local encrypted snapshot review; never receives clipboard plaintext.
 use crate::{
     cloud_sync::{client, envelope_valid, object_name_valid, MAX_ENVELOPE_BYTES},
@@ -68,13 +68,17 @@ impl Drop for DriveRequest {
     }
 }
 
+fn marker(name: &str) -> Result<&'static str> {
+    if object_name_valid(name) { Ok(MARKER) }
+    else if crate::sync_remote::object_name_valid(name) { Ok("delta-v1") }
+    else { Err(failure("Invalid Drive object identity")) }
+}
+
 fn list_url(name: &str) -> Result<Url> {
-    if !object_name_valid(name) {
-        return Err(failure("Invalid Drive snapshot identity"));
-    }
+    let kind = marker(name)?;
     let mut endpoint = Url::parse(DRIVE_FILES).map_err(|_| failure("Invalid Drive endpoint"))?;
     let query = format!(
-        "'appDataFolder' in parents and trashed = false and name = '{name}' and appProperties has {{ key='paste3000Format' and value='{MARKER}' }}"
+        "'appDataFolder' in parents and trashed = false and name = '{name}' and appProperties has {{ key='paste3000Format' and value='{kind}' }}"
     );
     endpoint
         .query_pairs_mut()
@@ -113,7 +117,7 @@ impl DriveFile {
             || self.mime_type != "application/octet-stream"
             || self.spaces.len() != 1
             || self.spaces[0] != "appDataFolder"
-            || self.app_properties.get("paste3000Format").map(String::as_str) != Some(MARKER)
+            || self.app_properties.get("paste3000Format").map(String::as_str) != Some(marker(name)?)
             || !self.capabilities.can_download
             || size == 0
             || size > MAX_ENVELOPE_BYTES
@@ -148,13 +152,22 @@ fn exact_file(body: &[u8], name: &str) -> Result<Option<DriveFile>> {
 }
 
 fn multipart(name: &str, encrypted: &[u8]) -> Result<(String, Vec<u8>)> {
+    multipart_for_id(name, encrypted, None)
+}
+
+fn multipart_for_id(name: &str, encrypted: &[u8], id: Option<&str>) -> Result<(String, Vec<u8>)> {
     let boundary = format!("paste3000-{}", uuid::Uuid::new_v4());
-    let metadata = serde_json::to_vec(&json!({
+    let mut object = json!({
         "name": name,
         "parents": ["appDataFolder"],
         "mimeType": "application/octet-stream",
-        "appProperties": {"paste3000Format": MARKER}
-    }))
+        "appProperties": {"paste3000Format": marker(name)?}
+    });
+    if let Some(id) = id {
+        download_url(id)?;
+        object["id"] = json!(id);
+    }
+    let metadata = serde_json::to_vec(&object)
     .map_err(|_| failure("Could not prepare Drive snapshot"))?;
     if encrypted
         .windows(boundary.len())
@@ -301,6 +314,61 @@ pub(crate) async fn get_snapshot(request: DriveRequest) -> Result<Vec<u8>> {
 }
 
 
+/// A server-assigned account identifier isolates journals even when two users share one OAuth client.
+pub(crate) async fn account_key(token:&str) -> Result<String> {
+    #[derive(Deserialize)]
+    struct About { user: User }
+    #[derive(Deserialize)]
+    struct User { #[serde(rename="permissionId")] id:String }
+    let auth = bearer(token)?;
+    let call = client()?.get("https://www.googleapis.com/drive/v3/about?fields=user%28permissionId%29").header(AUTHORIZATION,auth);
+    let obj:About=serde_json::from_slice(&response_bytes(call, MAX_METADATA).await?).map_err(|_|failure("Could not identify the Drive account"))?;
+    if obj.user.id.is_empty() || obj.user.id.len()>256 {return Err(failure("Missing Drive account ID"));}
+    Ok(blake3::hash(obj.user.id.as_bytes()).to_hex().to_string())
+}
+
+fn bearer(token:&str)->Result<HeaderValue>{
+    DriveRequest{snapshot_id:String::new(),access_token:token.to_owned()}.auth()
+}
+
+/// Persist this ID before issuing the first POST. Retrying with that ID cannot create a second file.
+pub(crate) async fn reserve(token:&str)->Result<String>{
+    #[derive(Deserialize)]
+    struct Allocation { ids:Vec<String> }
+    let call=client()?.get("https://www.googleapis.com/drive/v3/files/generateIds?count=1&space=appDataFolder&type=files").header(AUTHORIZATION,bearer(token)?);
+    let mut alloc:Allocation=serde_json::from_slice(&response_bytes(call,MAX_METADATA).await?).map_err(|_|failure("Invalid Drive ID reservation"))?;
+    if alloc.ids.len()!=1{return Err(failure("Expected one reserved Drive file"));}
+    let id=alloc.ids.remove(0);
+    download_url(&id)?;
+    Ok(id)
+}
+
+pub(crate) async fn get_delta(token:&str,name:&str)->Result<Option<Vec<u8>>>{
+    if !crate::sync_remote::object_name_valid(name) {return Err(failure("Invalid stream object"));}
+    let api=client()?;
+    let auth=bearer(token)?;
+    let Some(file)=lookup(&api,&auth,name).await? else{return Ok(None)};
+    let size=file.validated_size(name)?;
+    let bytes=response_bytes(api.get(download_url(&file.id)?).header(AUTHORIZATION,auth),MAX_ENVELOPE_BYTES).await?;
+    if bytes.len()!=size{return Err(failure("Incomplete Drive object"));}
+    Ok(Some(bytes))
+}
+
+pub(crate) async fn create_delta(token:&str,name:&str,id:&str,bytes:&[u8])->Result<bool>{
+    if !crate::sync_remote::object_name_valid(name) || !crate::sync_remote::payload_valid(bytes){return Err(failure("Invalid encrypted stream object"));}
+    let api=client()?;
+    let auth=bearer(token)?;
+    let (boundary,body)=multipart_for_id(name,bytes,Some(id))?;
+    let response=api.post(upload_url()?).header(AUTHORIZATION,auth.clone())
+        .header(CONTENT_TYPE,format!("multipart/related; boundary={boundary}"))
+        .body(body).send().await.map_err(|_|unverified_create())?;
+    if response.status()==reqwest::StatusCode::CONFLICT {return Ok(false);}
+    if !response.status().is_success(){return Err(unverified_create());}
+    let file=lookup(&api,&auth,name).await?.ok_or_else(unverified_create)?;
+    if file.id!=id || file.validated_size(name)?!=bytes.len(){return Err(unverified_create());}
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -432,6 +500,27 @@ mod tests {
     fn incomplete_listing_is_not_an_absence_proof() {
         let partial = serde_json::json!({"files":[], "incompleteSearch":true});
         assert!(exact_file(&serde_json::to_vec(&partial).unwrap(), NAME).is_err());
+    }
+
+    #[test]
+    fn stream_objects_have_distinct_identity_and_never_shadow_snapshots() {
+        let name = "p3-392cb696-f32e-443f-b276-86166bf2eff5-1.p3delta";
+        let url = list_url(name).unwrap();
+        let query = url.query_pairs().find(|(k,_)| k == "q").unwrap().1;
+        assert!(query.contains("value='delta-v1'"));
+        assert!(!query.contains("value='encrypted-v1'"));
+        let mut metadata = file_fixture(name);
+        let found = |row: &serde_json::Value| exact_file(&serde_json::to_vec(&json!({"files":[row]})).unwrap(),name);
+        assert!(found(&metadata).is_err());
+        metadata["appProperties"]["paste3000Format"] = json!("delta-v1");
+        assert!(found(&metadata).unwrap().is_some());
+        let (_, bytes) = multipart(name,b"sealed").unwrap();
+        assert!(String::from_utf8(bytes).unwrap().contains("\"paste3000Format\":\"delta-v1\""));
+        assert!(list_url("p3-392cb696-f32e-443f-b276-86166bf2eff5-0.p3delta").is_err());
+        assert!(list_url("../not-a-name").is_err());
+        let (_, bytes) = multipart_for_id(name, b"sealed", Some("known-id")).unwrap();
+        assert!(String::from_utf8(bytes).unwrap().contains("\"id\":\"known-id\""));
+        assert!(multipart_for_id(name, b"sealed", Some("../bad")).is_err());
     }
 
     #[test]

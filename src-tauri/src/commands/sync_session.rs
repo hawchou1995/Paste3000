@@ -7,8 +7,10 @@ use crate::{
     cloud_sync,
     core::{paths, AppError, Result},
     db::DatabaseState,
+    drive_login::DriveSession,
     settings::SettingsStore,
-    sync_exchange::{self, Fault},
+    sync_drive,
+    sync_exchange::{self, Fault, Objects},
     sync_remote::Remote,
     sync_store::{invalid, Store},
 };
@@ -21,6 +23,61 @@ use zeroize::Zeroizing;
 type Batch = Vec<ReviewedItem>;
 
 #[derive(Deserialize)]
+#[serde(untagged)]
+pub(crate) enum Destination {
+    Storage(Remote),
+    Google(DesktopAuthorization),
+}
+#[derive(Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub(crate) enum DesktopAuthorization {
+    Drive {
+        client_id: String,
+        client_secret: String,
+    },
+}
+
+enum Connection {
+    Storage(Remote),
+    Google(DriveSession),
+}
+impl Objects for Connection {
+    async fn get(&mut self, name: &str) -> Result<Option<Vec<u8>>> {
+        match self {
+            Self::Storage(s) => s.get(name).await,
+            Self::Google(d) => sync_drive::get_delta(d.access_token().await?.as_str(), name).await,
+        }
+    }
+    async fn reserve(&mut self) -> Result<Option<String>> {
+        match self {
+            Self::Storage(_) => Ok(None),
+            Self::Google(d) => sync_drive::reserve(d.access_token().await?.as_str())
+                .await
+                .map(Some),
+        }
+    }
+    async fn create(&mut self, name: &str, body: &[u8], id: Option<&str>) -> Result<bool> {
+        match self {
+            Self::Storage(s) => Objects::create(s, name, body, id).await,
+            Self::Google(d) => {
+                sync_drive::create_delta(
+                    d.access_token().await?.as_str(),
+                    name,
+                    id.ok_or_else(invalid)?,
+                    body,
+                )
+                .await
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -29,14 +86,27 @@ type Batch = Vec<ReviewedItem>;
 )]
 pub(crate) enum SyncAction {
     Status {},
-    Connect { passphrase: String, remote: Remote },
-    Pair { peer: String },
-    Revoke { peer: String },
-    Automatic { enabled: bool },
+    Connect {
+        passphrase: String,
+        remote: Destination,
+    },
+    Pair {
+        peer: String,
+    },
+    Revoke {
+        peer: String,
+    },
+    Automatic {
+        enabled: bool,
+    },
     Run {},
     Disconnect {},
-    Enqueue { items: Batch },
-    Review { target_group_id: Option<String> },
+    Enqueue {
+        items: Batch,
+    },
+    Review {
+        target_group_id: Option<String>,
+    },
     Discard {},
 }
 
@@ -91,7 +161,7 @@ impl SyncHub {
 
 pub(crate) struct Live {
     store: Store<Batch>,
-    remote: Remote,
+    remote: Connection,
     root: PathBuf,
     pass: Zeroizing<String>,
     target: String,
@@ -122,19 +192,43 @@ fn require_root(app: &AppHandle, root: &std::path::Path) -> Result<()> {
 impl Live {
     async fn connect(
         app: &AppHandle,
-        remote: Remote,
+        remote: Destination,
         pass: Zeroizing<String>,
     ) -> Result<Option<Self>> {
         if !(12..=128).contains(&pass.len()) || pass.chars().any(char::is_control) {
             return Err(invalid());
         }
-        let provider = match &remote {
-            Remote::WebDav { .. } => "webDav",
-            Remote::S3 { .. } => "s3",
+        let (provider, target) = match &remote {
+            Destination::Storage(s) => (
+                if matches!(s, Remote::WebDav { .. }) {
+                    "webDav"
+                } else {
+                    "s3"
+                },
+                s.reviewed_target()?,
+            ),
+            Destination::Google(_) => ("drive", "Google Drive / appDataFolder".into()),
         };
-        let target = remote.reviewed_target()?;
-        let scope = storage_key(&remote)?;
-        if !confirm(app,format!("连接此同步位置？仅处理你确认的批次。配对设备可读取同一位置的加密记录。\nConnect for reviewed batches only? Devices sharing this destination and passphrase can read the stream.\n\n{target}")){return Ok(None)}
+        if !confirm(app,format!("连接此同步位置？仅处理你确认的批次。持有相同位置访问权限和口令的人可以读取云端记录。\nConnect for reviewed batches only? Anyone with access to this destination and passphrase can read its records.\n\n{target}")) {return Ok(None)}
+        let (remote, scope) = match remote {
+            Destination::Storage(s) => {
+                let scope = storage_key(&s)?;
+                (Connection::Storage(s), scope)
+            }
+            Destination::Google(DesktopAuthorization::Drive {
+                client_id,
+                client_secret,
+            }) => {
+                let app_id = blake3::hash(client_id.as_bytes()).to_hex();
+                let mut session = DriveSession::authorize(app, client_id, client_secret).await?;
+                let account =
+                    sync_drive::account_key(session.access_token().await?.as_str()).await?;
+                (
+                    Connection::Google(session),
+                    format!("drive:{app_id}:{account}"),
+                )
+            }
+        };
         let root = paths::state_dir(app)?;
         if !root.is_dir() {
             std::fs::create_dir(&root).map_err(|_| invalid())?;
@@ -375,6 +469,23 @@ mod tests {
             json!({"kind":"automatic","enabled":false}),
         ] {
             assert!(serde_json::from_value::<SyncAction>(a).is_ok());
+        }
+    }
+    #[test]
+    fn drive_connect_accepts_desktop_consent_only() {
+        let mut input = json!({"kind":"connect","passphrase":"synthetic test","remote":{
+          "kind":"drive","clientId":"test.apps.googleusercontent.com","clientSecret":""}});
+        assert!(serde_json::from_value::<SyncAction>(input.clone()).is_ok());
+        input["remote"]["accessToken"] = json!("must not be accepted");
+        assert!(serde_json::from_value::<SyncAction>(input).is_err());
+        for remote in [
+            json!({"kind":"webDav","endpoint":"https://cloud.example.invalid/dir/","username":"u","password":"test"}),
+            json!({"kind":"s3","endpoint":"https://s3.example.invalid","bucket":"test-bucket","region":"us-west-1","keyId":"example","secret":"test"}),
+        ] {
+            assert!(serde_json::from_value::<SyncAction>(
+                json!({"kind":"connect","passphrase":"local test only","remote":remote})
+            )
+            .is_ok());
         }
     }
     #[test]
