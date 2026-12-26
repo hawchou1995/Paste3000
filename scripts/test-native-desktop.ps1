@@ -37,7 +37,7 @@ $script:ExitCleanup = 7
 $script:LockExitCode = 32
 $script:ReadyTimeoutMs = 90000
 $script:ExitTimeoutMs = 30000
-$script:BoolFields = @('captureOff', 'captured', 'deduplicated', 'searched', 'copied', 'pasted', 'writebackSuppressed', 'localeSaved', 'cancelled', 'visible')
+$script:BoolFields = @('captureOff', 'ignoredAfterPause', 'captured', 'deduplicated', 'searched', 'copied', 'pasted', 'writebackSuppressed', 'localeSaved', 'cancelled', 'visible')
 $script:owned = [System.Collections.Generic.List[Diagnostics.Process]]::new()
 $script:root = $null
 $script:tmpOutput = $null
@@ -167,6 +167,7 @@ try {
 
     $evidence = [ordered]@{
         captureOff = $true
+        ignoredAfterPause = $true
         captured = $true
         deduplicated = $true
         searched = $true

@@ -43,7 +43,7 @@ struct Driver {
 
 impl Driver {
     fn step(&mut self, panel: &DesktopPanel, host: &Shared) -> Result<bool> {
-        if self.phase < 10 && self.started.elapsed() > Duration::from_secs(35) { return Err("desktop probe timed out".into()); }
+        if self.phase < 11 && self.started.elapsed() > Duration::from_secs(35) { return Err("desktop probe timed out".into()); }
         match self.phase {
             0 => {
                 if !panel.window().is_visible() || panel.get_listening() || host.borrow().session.epoch != 0 { return Err("initial state".into()); }
@@ -112,14 +112,26 @@ impl Driver {
                 if panel.get_pasteable() || focused(panel) { return Ok(false); }
                 panel.invoke_paste();
                 if self.seq != unsafe { GetClipboardSequenceNumber() } || host.borrow().pasted != 1 { return Err("paste after blur".into()); }
-                self.peer.take().unwrap().close()?;
                 panel.invoke_capture();
                 if panel.get_listening() || host.borrow().received != 2 { return Err("unexpected writeback".into()); }
-                show(panel,host,None)?;
+                self.seq = unsafe { GetClipboardSequenceNumber() };
+                self.peer.as_mut().unwrap().request("COPY_U")?;
             }
             9 => {
+                // A distinct copy must occur while paused, without changing the stored row.
+                let (rows, count) = host.borrow().store.page("", 0)?;
+                if self.seq == unsafe { GetClipboardSequenceNumber() } || panel.get_listening()
+                    || host.borrow().received != 2 || count != 1 || rows.len() != 1
+                    || rows[0].1 != Sample::Alpha.text() {
+                    return Err("unexpected capture after pause".into());
+                }
+                self.peer.take().unwrap().close()?;
+                show(panel,host,None)?;
+            }
+            10 => {
                 if !panel.window().is_visible() || panel.get_entries().row_count()!=1 { return Err("panel not restored".into()); }
                 let evidence = serde_json::json!({
+                    "ignoredAfterPause":!panel.get_listening() && host.borrow().received == 2,
                     "captureOff":true, "captured":true, "deduplicated":true, "searched":true,
                     "copied":host.borrow().copied == 1, "pasted":host.borrow().pasted == 1, "writebackSuppressed":host.borrow().received == 2, "localeSaved":true, "cancelled":true,
                     "visible":true, "count":panel.get_entries().row_count(), "recovered":self.recovered
