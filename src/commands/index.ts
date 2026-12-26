@@ -690,6 +690,7 @@ export type SyncRequest =
   | { kind: "review"; targetGroupId: string | null };
 
 export interface SyncStatus {
+  enqueued: boolean | null;
   connected: boolean;
   automatic: boolean;
   device: string;

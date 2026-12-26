@@ -18,6 +18,7 @@ const state: SyncStatus = {
   automatic: false,
   connected: false,
   device: "",
+  enqueued: null,
   incoming: 0,
   last: "stopped",
   peers: [],
@@ -66,6 +67,7 @@ mockIPC(
     if (method !== "sync_session") throw new Error("Unexpected IPC method");
     const { action } = args as { action: SyncRequest };
     log.push(action.kind);
+    let enqueued: boolean | null = null;
     switch (action.kind) {
       case "connect":
         if (action.remote.kind === "drive") {
@@ -96,13 +98,18 @@ mockIPC(
         state.automatic = action.enabled;
         break;
       case "enqueue":
+        enqueued = false;
         if (
           action.items.length === 1 &&
           action.items[0].contentHash === row.contentHash &&
           action.items[0].sourceId === row.sourceId
         ) {
-          state.pending = 1;
-          state.last = "queued";
+          // Simulate approval on the first request. The second is cancelled with the same prior status.
+          if (state.pending === 0) {
+            state.pending = 1;
+            state.last = "queued";
+            enqueued = true;
+          }
         }
         break;
       case "run":
@@ -132,7 +139,7 @@ mockIPC(
         cancelLogin?.();
         break;
     }
-    return structuredClone(state);
+    return { ...structuredClone(state), enqueued };
   },
   { shouldMockEvents: true },
 );

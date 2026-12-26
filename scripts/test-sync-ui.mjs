@@ -132,6 +132,36 @@ try {
         exact: true,
       })
       .waitFor();
+    stage = `${lang}-cancel-second-enqueue`;
+    const sample = page.getByRole("checkbox", {
+      name: "Selected synthetic text",
+    });
+    assert.equal(await sample.count(), 0);
+    await button("加载分组", "Load groups").click();
+    await choose("Test notes");
+    await button("预览当前安全文本", "Review eligible text").click();
+    await page.getByText("Selected synthetic text").click();
+    assert.ok(await sample.isChecked());
+    await button("确认加入待发队列", "Review and queue").click();
+    await page
+      .getByText(
+        t(
+          "已取消加入队列，勾选已保留。",
+          "Queueing cancelled. Your selection is unchanged.",
+        ),
+        { exact: true },
+      )
+      .waitFor();
+    assert.ok(await sample.isChecked());
+    assert.equal(
+      await page
+        .getByText(t("待发 1 · 待审 0", "Queued 1 · To review 0"), {
+          exact: true,
+        })
+        .count(),
+      1,
+    );
+    await page.getByText("Selected synthetic text").click();
     stage = `${lang}-retry`;
     await button("立即同步", "Sync now").click();
     await page
@@ -185,6 +215,7 @@ try {
       "pair",
       "automatic",
       "enqueue",
+      "enqueue",
       "run",
       "run",
       "review",
@@ -193,6 +224,7 @@ try {
     ]);
     assert.equal(errors + external, 0);
     proofs.push({
+      cancelledSelectionRetained: true,
       errors,
       external,
       gap,

@@ -111,7 +111,7 @@ export default function SyncSessionPanel({
       setState(next);
       if (
         !next.connected ||
-        (action.kind === "enqueue" && next.last === "queued")
+        (action.kind === "enqueue" && next.enqueued === true)
       )
         clearSelection();
       if (!next.connected || action.kind === "pair") setPeer("");
@@ -354,7 +354,14 @@ export default function SyncSessionPanel({
         {refresh}
         {stop}
       </div>
-      <Typography.Text role="status">{labels[state.last]}</Typography.Text>
+      <Typography.Text role="status">
+        {state.enqueued === false
+          ? t(
+              "已取消加入队列，勾选已保留。",
+              "Queueing cancelled. Your selection is unchanged.",
+            )
+          : labels[state.last]}
+      </Typography.Text>
       <div className="flex flex-wrap items-center gap-2">
         <Switch
           aria-label={t("定时同步", "Scheduled sync")}

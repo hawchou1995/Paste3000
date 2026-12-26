@@ -112,6 +112,8 @@ pub(crate) enum SyncAction {
 
 #[derive(Serialize)]
 pub(crate) struct SyncStatus {
+    /// Request-local receipt. Other commands, including status reads, never replay it.
+    enqueued: Option<bool>,
     connected: bool,
     automatic: bool,
     device: String,
@@ -124,6 +126,7 @@ pub(crate) struct SyncStatus {
 impl SyncStatus {
     fn disconnected() -> Self {
         Self {
+            enqueued: None,
             connected: false,
             automatic: false,
             device: String::new(),
@@ -253,6 +256,7 @@ impl Live {
     fn status(&self) -> SyncStatus {
         let queue = &self.store.state;
         SyncStatus {
+            enqueued: None,
             connected: true,
             automatic: self.automatic,
             device: queue.journal.device().into(),
@@ -334,7 +338,7 @@ impl Live {
             _ => "offline",
         };
     }
-    async fn apply(&mut self, app: &AppHandle, action: SyncAction) -> Result<()> {
+    async fn apply(&mut self, app: &AppHandle, action: SyncAction) -> Result<SyncStatus> {
         use SyncAction::*;
         require_root(app, &self.root)?;
         self.store.check()?;
@@ -350,14 +354,20 @@ impl Live {
                 if !enabled || confirm(app,format!("本次运行每分钟发送已审核批次、接收待审文本？退出或断开后停止。\nSync reviewed batches every minute for this session?\n{}",self.target)) { self.automatic=enabled; }
             }
             Run{}=>self.run(app).await,
-            Enqueue{items}=>{
-                let pool=app.state::<DatabaseState>().pool().await;
-                let texts=reviewed_sync_items(app,&pool,&items).await?;
+            Enqueue { items } => {
+                let pool = app.state::<DatabaseState>().pool().await;
+                let texts = reviewed_sync_items(app, &pool, &items).await?;
                 cloud_sync::validate_items(&texts)?;
-                if confirm(app,format!("以下文本将加密后进入待发队列。请排除凭据和机密内容。\nQueue only these reviewed texts for transfer?\n{}\n\n{}",self.target,texts.join("\n---\n"))){
-                    reviewed_sync_items(app,&pool,&items).await?;
-                    self.store.commit(|q|q.enqueue(items))?;self.last="queued";
+                let approved = confirm(app, format!(
+                    "以下文本将加密后进入待发队列。请排除凭据和机密内容。\nQueue only these reviewed texts for transfer?\n{}\n\n{}",
+                    self.target, texts.join("\n---\n")
+                ));
+                if approved {
+                    reviewed_sync_items(app, &pool, &items).await?;
+                    self.store.commit(|q| q.enqueue(items))?;
+                    self.last = "queued";
                 }
+                return Ok(SyncStatus { enqueued: Some(approved), ..self.status() });
             }
             Review{target_group_id}=>{
                 let Some(delta)=self.store.state.inbox.first().cloned() else{return Err(invalid())};
@@ -382,7 +392,7 @@ impl Live {
             }
             _=>return Err(invalid()),
         }
-        Ok(())
+        Ok(self.status())
     }
 }
 
@@ -439,7 +449,11 @@ pub(crate) async fn sync_session(
         }
         action => {
             let live = guard.as_mut().ok_or_else(invalid)?;
-            tokio::select! {biased; _=cancel.changed()=>return Ok(SyncStatus::disconnected()),res=live.apply(&app,action)=>res? }
+            return tokio::select! {
+                biased;
+                _ = cancel.changed() => Ok(SyncStatus::disconnected()),
+                result = live.apply(&app, action) => result,
+            };
         }
     }
     Ok(guard
@@ -510,6 +524,7 @@ mod tests {
         drop(guard);
         let status = SyncStatus::disconnected();
         assert!(!status.automatic && !status.connected);
+        assert_eq!(status.enqueued, None);
         assert!(status.device.is_empty() && status.peers.is_empty());
     }
 }
