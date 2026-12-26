@@ -191,8 +191,6 @@ fn bounded(value: &str, max: usize) -> bool {
     !value.trim().is_empty() && value.len() <= max && !value.contains('\0')
 }
 
-pub(crate) fn sync_safe_text(value: &str) -> bool { safe_text(value) }
-
 fn safe_text(value: &str) -> bool {
     paste3000_core::sync_cipher::safe_text(value)
 }

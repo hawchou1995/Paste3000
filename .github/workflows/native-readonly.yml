@@ -1,7 +1,7 @@
 name: Paste3000 native Slint guest
 on:
   push:
-    branches: [feat/paste3000-native-alpha.25]
+    branches: [feat/paste3000-native-alpha.26]
   workflow_dispatch:
 permissions:
   contents: read
@@ -51,7 +51,7 @@ jobs:
           $exe=Resolve-Path experiments/native-slint-readonly/target/release/paste3000-native-readonly.exe
           & $exe --guest-contract
           if ($LASTEXITCODE -ne 0) { throw 'Native readonly fixture contract failed' }
-          foreach ($mode in @('--guest-contract','--guest-ui','--guest-settings','--guest-capture','--guest-capture-soak','--guest-existing','--guest-interaction','--guest-resident','--guest-editor-child','--guest-pair-seed','--guest-pair','--guest-pair-soak','--guest-publish-html','--guest-publish-rtf','--guest-publish-image','--guest-publish-file')) {
+          foreach ($mode in @('--desktop','--desktop-guest','--guest-contract','--guest-ui','--guest-settings','--guest-capture','--guest-capture-soak','--guest-existing','--guest-interaction','--guest-resident','--guest-editor-child','--guest-pair-seed','--guest-pair','--guest-pair-soak','--guest-publish-html','--guest-publish-rtf','--guest-publish-image','--guest-publish-file')) {
             $rejected=Start-Process -FilePath $exe.Path -ArgumentList @($mode,'production.db') -Wait -PassThru -WindowStyle Hidden
             if ($rejected.ExitCode -eq 0) { throw 'Unexpected external path accepted' }
           }
@@ -100,6 +100,51 @@ jobs:
           name: Paste3000-native-capture-failure
           path: ${{ runner.temp }}/paste3000-native-capture-report/failure.json
           if-no-files-found: error
+  native-desktop:
+    needs: native-build
+    runs-on: windows-latest
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: Paste3000-native-guest-exe
+          path: experiments/native-slint-readonly/target/release
+      - name: Verify opt-in desktop lifecycle, focus and profile isolation
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path 'experiments/native-slint-readonly/target/release/paste3000-native-readonly.exe').Path
+          pwsh -NoProfile -STA -File scripts/test-native-desktop.ps1 -Exe $exe -Output (Join-Path $env:RUNNER_TEMP 'desktop.json')
+          if ($LASTEXITCODE -ne 0) { throw 'Native desktop acceptance failed' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Paste3000-native-desktop-report
+          path: ${{ runner.temp }}/desktop.json
+          if-no-files-found: error
+  android-companion:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Android 35 and Rust Android targets
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.96.0 --profile minimal --target aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+          if ($LASTEXITCODE -ne 0) { throw 'Rust targets unavailable' }
+          & "$env:ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager.bat" 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.2.12479018'
+          if ($LASTEXITCODE -ne 0) { throw 'Android toolchain unavailable' }
+      - name: Test desktop interoperability and ephemeral three-ABI APK
+        shell: pwsh
+        env:
+          RUSTUP_TOOLCHAIN: 1.96.0
+        run: ./android/test-ci.ps1
   native-host:
     needs: native-build
     runs-on: windows-latest

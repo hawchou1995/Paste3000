@@ -21,6 +21,8 @@ pub mod secrets;
 pub mod settings;
 pub mod settings_file;
 #[cfg(feature = "encrypted-sync")]
+pub mod snapshot;
+#[cfg(feature = "encrypted-sync")]
 pub mod sync_cipher;
 pub mod sync_journal;
 pub mod theme_css;

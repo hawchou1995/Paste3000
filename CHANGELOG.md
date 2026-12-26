@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.6.0-alpha.26] - Candidate
+
+- Opt in to a resident Slint panel on Windows with capture off by default. Improve first activation and test database seeding. Exchange encrypted text snapshots through the Android companion’s system file picker.
+
 ## [0.6.0-alpha.25] - Candidate
 
 - Review and queue text, pair devices and control scheduled sync for WebDAV, S3 and Google Drive in Preferences. Try theme and OCR settings, privacy checks and pairing in the native lab.

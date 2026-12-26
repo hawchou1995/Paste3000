@@ -2,6 +2,8 @@
 #[cfg(windows)]
 mod capture;
 #[cfg(windows)]
+mod desktop;
+#[cfg(windows)]
 mod guest_clipboard;
 #[cfg(windows)]
 mod guest_editor;
@@ -237,9 +239,15 @@ fn guest_ui()->Result<(),Box<dyn Error>>{
 fn main()->Result<(),Box<dyn Error>>{
     #[cfg(windows)]
     let started = std::time::Instant::now();
-    reader::require_guest()?;
     let args=std::env::args().skip(1).collect::<Vec<_>>();
+    #[cfg(windows)]
+    if args.as_slice() == ["--desktop"] {
+        return desktop::run(None);
+    }
+    reader::require_guest()?;
     match args.as_slice(){
+        #[cfg(windows)]
+        [mode, root] if mode=="--desktop-guest" => desktop::run(Some(root.as_ref())),
         [mode] if mode=="--guest-contract"=>{
             tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(reader::contract())
         }

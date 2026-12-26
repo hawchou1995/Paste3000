@@ -317,6 +317,16 @@ impl GuestEditor {
 }
 
 unsafe extern "system" fn editor_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> isize {
+    // The disposable editor behaves like a normal single-document app. When
+    // Windows reactivates its frame, restore focus to its own child EDIT only.
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowExW, WM_SETFOCUS};
+    if msg == WM_SETFOCUS {
+        let edit = unsafe { FindWindowExW(hwnd, ptr::null_mut(), windows_sys::w!("EDIT"), ptr::null()) };
+        if !edit.is_null() {
+            unsafe { SetFocus(edit); }
+            return 0;
+        }
+    }
     if msg == WM_PASTE {
         return std::panic::catch_unwind(|| crate::guest_clipboard::transfer::receive(hwnd))
             .unwrap_or(false) as isize;

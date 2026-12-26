@@ -58,7 +58,7 @@ jobs:
       - run: rustup toolchain install 1.96.0 --profile minimal
       - run: cargo +1.96.0 test --locked --manifest-path crates/paste-core/Cargo.toml --no-default-features
       - run: cargo +1.96.0 test --locked --manifest-path crates/paste-core/Cargo.toml --no-default-features --features sqlite-types
-      - run: cargo +1.96.0 test --locked --manifest-path crates/paste-core/Cargo.toml --features encrypted-sync --test sync_cipher
+      - run: cargo +1.96.0 test --locked --manifest-path crates/paste-core/Cargo.toml --features encrypted-sync --test sync_cipher --test portable_snapshot
       - name: Verify default core has no SQLite execution dependency
         shell: bash
         run: |

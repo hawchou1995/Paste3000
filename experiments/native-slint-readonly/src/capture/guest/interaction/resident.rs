@@ -6,6 +6,8 @@ use crate::{
     guest_editor::peer::Peer,
     guest_hotkey::{send_chord, NativeHotkey},
 };
+#[path = "warm.rs"]
+mod warm;
 use slint::winit_030::{winit::event::WindowEvent as WinitEvent, EventResult};
 use std::{
     cell::{Cell, RefCell},
@@ -432,6 +434,8 @@ impl DriverCtx {
                 if panel_handle(&panel).is_err() {
                     self.schedule_step(Duration::from_millis(10));
                 } else {
+                    let target = host.borrow().peer.target;
+                    warm::warm_hidden_once(&panel, || target.focused())?;
                     machine.borrow_mut().start_first()?;
                     self.send_round(&panel, &host, &machine)?;
                 }
@@ -865,5 +869,63 @@ mod tests {
         zero.cancel_focus_ready(true, false)?;
         assert!(zero.finish_cancel(1, 50, true, 0, false).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn resident_warms_hidden_window_before_first_hotkey_without_extra_loop() {
+        let source = include_str!("resident.rs");
+        let production = source.split("#[cfg(test)]").next().unwrap();
+        let warm = include_str!("warm.rs");
+        let warm_production = warm.split("#[cfg(test)]").next().unwrap();
+        let warm_pos = production
+            .find("warm_hidden_once(")
+            .expect("resident startup must warm the hidden window");
+        let first_pos = production
+            .find("start_first()")
+            .expect("resident startup must start the first hotkey");
+        assert!(
+            warm_pos < first_pos,
+            "hidden warm-up must complete before the first real hotkey"
+        );
+        assert_eq!(
+            production
+                .matches("slint::run_event_loop_until_quit()")
+                .count(),
+            1,
+            "warm-up must stay inside the single continuous event loop"
+        );
+        assert!(
+            !production.contains("first_draw("),
+            "warm-up must not pre-draw a visible window"
+        );
+        assert!(
+            !warm_production.contains(".show(")
+                && !warm_production.contains(".hide(")
+                && warm_production.contains(".take_snapshot()")
+                && !warm_production.contains("run_event_loop_until_quit")
+                && !warm_production.contains("SetForegroundWindow")
+                && !warm_production.contains("AllowSetForegroundWindow"),
+            "reusable warm-up must not acquire focus or start a loop"
+        );
+    }
+
+    #[test]
+    fn resident_keeps_first_wake_timing_and_privacy_contract() {
+        let source = include_str!("resident.rs");
+        let production = source.split("#[cfg(test)]").next().unwrap();
+        for field in [
+            "firstCallbackMs",
+            "firstForegroundMs",
+            "readyMs",
+            "wakeMs",
+            "pasteMs",
+            "loopStarts",
+            "\"callbacks\":host.callbacks",
+            "\"cancelled\":host.cancelled",
+            "\"suppressed\":host.suppressed",
+        ] {
+            assert!(production.contains(field), "missing contract field {field}");
+        }
+        assert_eq!(CYCLES, 30);
     }
 }

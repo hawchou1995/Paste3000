@@ -1,30 +1,16 @@
 use std::{io::{Read, Write}, path::Path, time::Duration};
 
 use anyhow::anyhow;
-use argon2::{Algorithm, Argon2, Params, Version};
-use chacha20poly1305::{aead::{Aead, KeyInit, Payload}, XChaCha20Poly1305, XNonce};
-use rand::{rngs::OsRng, RngCore};
-use serde::{Deserialize, Serialize};
-use zeroize::{Zeroize, Zeroizing};
+use paste3000_core::snapshot;
+pub(crate) use snapshot::{envelope_valid, MAX_ENVELOPE_BYTES};
+use serde::Deserialize;
+use zeroize::Zeroize;
 
 use crate::core::{AppError, Result};
-
-pub(crate) const MAX_ENVELOPE_BYTES: usize = 64 * 1024;
-pub(crate) const MAX_ITEMS: usize = 8;
-const MAX_TEXT_BYTES: usize = 512;
 
 pub(crate) fn object_name_valid(name: &str) -> bool {
     name.strip_prefix("paste3000-").and_then(|s| s.strip_suffix(".paste3000sync"))
         .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok_and(|u| u.hyphenated().to_string() == id))
-}
-const MAGIC: &[u8] = b"PASTE3000SYNC1";
-const SALT_LEN: usize = 16;
-const NONCE_LEN: usize = 24;
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Snapshot {
-    items: Vec<String>,
 }
 
 pub(crate) fn invalid() -> AppError {
@@ -32,64 +18,24 @@ pub(crate) fn invalid() -> AppError {
 }
 
 pub(crate) fn validate_items(items: &[String]) -> Result<()> {
-    if items.is_empty() || items.len() > MAX_ITEMS
-        || items.iter().any(|text| text.is_empty() || text.len() > MAX_TEXT_BYTES
-            || !crate::commands::sync_safe_text(text) || crate::clipboard::detect_text_sub_kind(text).is_some()) {
-        return Err(invalid());
+    snapshot::validate_items(items).map_err(|_| invalid())
+}
+
+fn check_password(password: &str) -> Result<()> {
+    if !(12..=128).contains(&password.len()) || password.chars().any(char::is_control) {
+        return Err(anyhow!("Sync passphrase must be 12–128 UTF-8 bytes, with no control characters").into());
     }
     Ok(())
 }
 
-fn key(passphrase: &str, salt: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
-    if !(12..=128).contains(&passphrase.len()) || passphrase.chars().any(char::is_control) {
-        return Err(anyhow!("Sync passphrase must be 12–128 UTF-8 bytes, with no control characters").into());
-    }
-    let parameters = Params::new(64 * 1024, 3, 1, Some(32)).map_err(|_| invalid())?;
-    let kdf = Argon2::new(Algorithm::Argon2id, Version::V0x13, parameters);
-    let mut key = Zeroizing::new([0; 32]);
-    kdf.hash_password_into(passphrase.as_bytes(), salt, &mut *key).map_err(|_| invalid())?;
-    Ok(key)
-}
-
 pub(crate) fn seal(items: Vec<String>, passphrase: &str) -> Result<Vec<u8>> {
-    let mut snapshot = Snapshot { items };
-    validate_items(&snapshot.items)?;
-    let serialized = serde_json::to_vec(&snapshot).map_err(|_| invalid())?;
-    for item in &mut snapshot.items { item.zeroize(); }
-    let plaintext = Zeroizing::new(serialized);
-    let mut salt = [0; SALT_LEN];
-    let mut nonce = [0; NONCE_LEN];
-    OsRng.try_fill_bytes(&mut salt).map_err(|_| invalid())?;
-    OsRng.try_fill_bytes(&mut nonce).map_err(|_| invalid())?;
-    let key = key(passphrase, &salt)?;
-    let cipher = XChaCha20Poly1305::new_from_slice(&*key).map_err(|_| invalid())?;
-    let mut header = Vec::with_capacity(MAGIC.len() + SALT_LEN + NONCE_LEN);
-    header.extend_from_slice(MAGIC);
-    header.extend_from_slice(&salt);
-    header.extend_from_slice(&nonce);
-    let encrypted = cipher.encrypt(XNonce::from_slice(&nonce), Payload { msg: &plaintext, aad: &header })
-        .map_err(|_| invalid())?;
-    header.extend_from_slice(&encrypted);
-    if header.len() > MAX_ENVELOPE_BYTES { return Err(invalid()); }
-    Ok(header)
-}
-
-pub(crate) fn envelope_valid(bytes: &[u8]) -> bool {
-    bytes.starts_with(MAGIC) && bytes.len() >= MAGIC.len() + SALT_LEN + NONCE_LEN + 16
-        && bytes.len() <= MAX_ENVELOPE_BYTES
+    check_password(passphrase)?;
+    snapshot::seal(items, passphrase).map_err(|_| invalid())
 }
 
 pub(crate) fn open(bytes: &[u8], passphrase: &str) -> Result<Vec<String>> {
-    if !envelope_valid(bytes) { return Err(invalid()); }
-    let nonce_start = MAGIC.len() + SALT_LEN;
-    let header_end = nonce_start + NONCE_LEN;
-    let key = key(passphrase, &bytes[MAGIC.len()..nonce_start])?;
-    let cipher = XChaCha20Poly1305::new_from_slice(&*key).map_err(|_| invalid())?;
-    let plaintext = Zeroizing::new(cipher.decrypt(XNonce::from_slice(&bytes[nonce_start..header_end]),
-        Payload { msg: &bytes[header_end..], aad: &bytes[..header_end] }).map_err(|_| invalid())?);
-    let snapshot: Snapshot = serde_json::from_slice(&plaintext).map_err(|_| invalid())?;
-    validate_items(&snapshot.items)?;
-    Ok(snapshot.items)
+    check_password(passphrase)?;
+    snapshot::open(bytes, passphrase).map_err(|_| invalid())
 }
 
 fn sync_path(path: &Path) -> bool {

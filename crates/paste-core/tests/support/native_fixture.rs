@@ -2,7 +2,7 @@
 use chrono::{DateTime, Utc};
 use paste3000_core::history_query::{ClipboardGroupFilter, ClipboardItemQuery};
 use paste3000_core::{ClipboardItemSort, ClipboardKind};
-use sqlx::SqlitePool;
+use sqlx::{QueryBuilder, Sqlite, SqlitePool};
 
 pub const COUNTS: [usize; 3] = [100, 1_000, 10_000];
 pub const PAGE_SIZE: i64 = 20;
@@ -35,6 +35,9 @@ pub fn sensitive(i: usize) -> bool { kind(i) == ClipboardKind::Text && i % 19 ==
 pub fn id(i: usize) -> String { format!("fixture-{i:05}") }
 
 pub async fn seed(pool: &SqlitePool, count: usize) -> Result<(), sqlx::Error> {
+    // Multi-row inserts keep one transaction, the per-row FTS trigger and every
+    // column value identical while cutting 10k async round trips to 20 batches.
+    const BATCH: usize = 500;
     let mut tx = pool.begin().await?;
     let ts = DateTime::<Utc>::from_timestamp(created(0), 0).unwrap();
     for (id, name, hidden, order) in [("visible","Fixture Visible",false,0),("hidden","Fixture Hidden",true,1)] {
@@ -42,24 +45,32 @@ pub async fn seed(pool: &SqlitePool, count: usize) -> Result<(), sqlx::Error> {
             .bind(id).bind(name).bind("fixture-icon").bind(hidden).bind(order)
             .bind(ts).bind(ts).execute(&mut *tx).await?;
     }
-    for i in 0..count {
-        let kind = kind(i);
-        let sub_kind = match (kind, i % 3) {
-            (ClipboardKind::Text, 0) => Some("html"),
-            (ClipboardKind::Text, 1) => Some("rtf"),
-            _ => None,
-        };
-        let summary = if sensitive(i) { "secret!!".to_owned() } else { search(i) };
-        // Raw content is deliberately distinct from the UI summary, even for
-        // text. It must never be read into or exposed by the native display.
-        sqlx::query("INSERT INTO clipboard_items(id,kind,sub_kind,group_id,content,content_hash,search_text,summary,use_count,is_favorite,is_pinned,is_sensitive,platform,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
-            .bind(id(i)).bind(kind).bind(sub_kind).bind(group(i))
-            .bind(format!("RAW-FIXTURE-{i:05}"))
-            .bind(format!("hash-{i}")).bind(search(i)).bind(summary)
-            .bind(use_count(i)).bind(favorite(i)).bind(pinned(i)).bind(sensitive(i)).bind("windows")
-            .bind(DateTime::<Utc>::from_timestamp(created(i), 0).unwrap())
-            .bind(DateTime::<Utc>::from_timestamp(updated(i), 0).unwrap())
-            .execute(&mut *tx).await?;
+    let mut start = 0;
+    while start < count {
+        let end = (start + BATCH).min(count);
+        let mut qb = QueryBuilder::<Sqlite>::new(
+            "INSERT INTO clipboard_items(id,kind,sub_kind,group_id,content,content_hash,search_text,summary,use_count,is_favorite,is_pinned,is_sensitive,platform,created_at,updated_at) ");
+        qb.push_values(start..end, |mut row, i| {
+            let kind = kind(i);
+            let sub_kind = match (kind, i % 3) {
+                (ClipboardKind::Text, 0) => Some("html"),
+                (ClipboardKind::Text, 1) => Some("rtf"),
+                _ => None,
+            };
+            let text = search(i);
+            // Raw content is deliberately distinct from the UI summary, even for
+            // text. It must never be read into or exposed by the native display.
+            let summary = if sensitive(i) { "secret!!".to_owned() } else { text.clone() };
+            row.push_bind(id(i)).push_bind(kind).push_bind(sub_kind).push_bind(group(i))
+                .push_bind(format!("RAW-FIXTURE-{i:05}"))
+                .push_bind(format!("hash-{i}")).push_bind(text).push_bind(summary)
+                .push_bind(use_count(i)).push_bind(favorite(i)).push_bind(pinned(i)).push_bind(sensitive(i))
+                .push_bind("windows")
+                .push_bind(DateTime::<Utc>::from_timestamp(created(i), 0).unwrap())
+                .push_bind(DateTime::<Utc>::from_timestamp(updated(i), 0).unwrap());
+        });
+        qb.build().execute(&mut *tx).await?;
+        start = end;
     }
     tx.commit().await
 }
