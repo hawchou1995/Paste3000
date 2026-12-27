@@ -22,6 +22,8 @@ pub struct WritebackGuard {
 
 struct Pending {
     content_hash: String,
+    alternate: Option<String>,
+    transaction: Option<std::sync::Arc<()>>,
     at: Instant,
 }
 
@@ -44,8 +46,40 @@ impl WritebackGuard {
         pending.retain(|p| p.at.elapsed() <= SUPPRESS_TTL);
         pending.push(Pending {
             content_hash,
+            alternate: None,
+            transaction: None,
             at: Instant::now(),
         });
+    }
+
+    /// One OS write offers two representations. Roll back only this registration on failure.
+    pub(crate) fn with_writeback<T, E>(
+        &self,
+        [content_hash, alternate]: [String; 2],
+        write: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E> {
+        use std::sync::Arc;
+        let id = Arc::new(());
+        {
+            let mut pending = self.pending.lock().expect("writeback guard poisoned");
+            pending.retain(|p| p.at.elapsed() <= SUPPRESS_TTL);
+            pending.push(Pending {
+                content_hash,
+                alternate: Some(alternate),
+                transaction: Some(id.clone()),
+                at: Instant::now(),
+            });
+        }
+        let result = write();
+        if result.is_err() {
+            let mut pending = self.pending.lock().expect("writeback guard poisoned");
+            pending.retain(|p| {
+                !p.transaction
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, &id))
+            });
+        }
+        result
     }
 
     /// 监听回调判断本次变更是否为自身写回所致：命中登记指纹（且未过期）则返回 `true`
@@ -54,7 +88,9 @@ impl WritebackGuard {
         let mut pending = self.pending.lock().expect("writeback guard poisoned");
         pending.retain(|p| p.at.elapsed() <= SUPPRESS_TTL);
 
-        let Some(index) = pending.iter().position(|p| p.content_hash == content_hash) else {
+        let Some(index) = pending.iter().position(|p| {
+            p.content_hash == content_hash || p.alternate.as_deref() == Some(content_hash)
+        }) else {
             return false;
         };
         pending.remove(index);
@@ -68,6 +104,8 @@ impl WritebackGuard {
         let mut pending = self.pending.lock().expect("writeback guard poisoned");
         pending.push(Pending {
             content_hash,
+            alternate: None,
+            transaction: None,
             at: Instant::now() - SUPPRESS_TTL - Duration::from_millis(1),
         });
     }
@@ -84,6 +122,22 @@ impl WritebackGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_table_write_removes_only_its_own_reservation() {
+        let guard = WritebackGuard::new();
+        guard.suppress("same".into());
+        let result = guard.with_writeback(["same".into(), "html".into()], || Err::<(), _>("busy"));
+        assert_eq!(result, Err("busy"));
+        assert!(!guard.should_skip("html"));
+        assert!(guard.should_skip("same"));
+        assert!(!guard.should_skip("same"));
+        guard
+            .with_writeback(["plain".into(), "table".into()], || Ok::<(), ()>(()))
+            .unwrap();
+        assert!(guard.should_skip("table"));
+        assert!(!guard.should_skip("plain"));
+    }
 
     #[test]
     fn skips_once_then_resets() {

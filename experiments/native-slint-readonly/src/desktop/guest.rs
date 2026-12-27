@@ -37,16 +37,18 @@ struct Driver {
     phase: u8,
     peer: Option<Peer>,
     recovered: bool,
+    evidence: serde_json::Map<String, serde_json::Value>,
     seq: u32,
     started: Instant,
 }
 
 impl Driver {
     fn step(&mut self, panel: &DesktopPanel, host: &Shared) -> Result<bool> {
-        if self.phase < 11 && self.started.elapsed() > Duration::from_secs(35) { return Err("desktop probe timed out".into()); }
+        if self.phase < 12 && self.started.elapsed() > Duration::from_secs(35) { return Err("desktop probe timed out".into()); }
         match self.phase {
             0 => {
                 if !panel.window().is_visible() || panel.get_listening() || host.borrow().session.epoch != 0 { return Err("initial state".into()); }
+                self.evidence.insert("captureOff".into(), (!panel.get_listening() && host.borrow().session.epoch == 0).into());
                 let existing = host.borrow().store.page("",0)?;
                 self.recovered = existing.1 == 1 && !panel.get_zh() && existing.0[0].1 == Sample::Alpha.text();
                 if existing.1 != 0 && !self.recovered { return Err("unexpected history".into()); }
@@ -85,33 +87,49 @@ impl Driver {
                 let row = panel.get_entries().row_data(0).ok_or("missing search hit")?;
                 if row.summary != Sample::Alpha.text() { return Err("unexpected search result".into()); }
                 let key = row.key.clone();
+                self.evidence.insert("searched".into(), (row.summary == Sample::Alpha.text()).into());
+                panel.invoke_choose(key.clone());
+                if panel.get_selection() != key { return Err("preedit needs a selected row".into()); }
                 host.borrow_mut().session.set_preedit(true);
                 panel.invoke_choose(key.clone());
                 if !panel.get_selection().is_empty() { return Err("preedit selected a row".into()); }
-                let pasted = host.borrow().pasted;
+                // Force a stale selection to exercise the independent paste guard as well.
+                host.borrow_mut().session.selected = Some(key.to_string());
+                let before = unsafe { GetClipboardSequenceNumber() };
+                let target = host.borrow().session.target;
                 panel.invoke_paste();
-                if host.borrow().pasted != pasted || !panel.window().is_visible() {
-                    return Err("preedit triggered paste".into());
-                }
+                let blocked = host.borrow().session.target == target && target.is_some() && panel.get_pasteable()
+                    && panel.window().is_visible() && host.borrow().pasted == 0
+                    && before == unsafe { GetClipboardSequenceNumber() };
+                if !blocked { return Err("preedit triggered paste".into()); }
+                self.evidence.insert("preeditBlocked".into(), blocked.into());
                 host.borrow_mut().session.set_preedit(false);
                 panel.invoke_choose(key);
+                send_chord(hwnd(panel).ok_or("panel HWND unavailable")?, std::process::id())?;
+            }
+            5 => {
+                if host.borrow().refocused == 0 { return Ok(false); }
+                let preserved = panel.get_pasteable() && panel.get_query() == "signal" && !panel.get_selection().is_empty()
+                    && host.borrow().session.target.is_some() && panel.get_search_focused();
+                if !preserved { return Err("repeated hotkey lost state".into()); }
+                self.evidence.insert("repeatHotkey".into(), preserved.into());
                 let before = unsafe { GetClipboardSequenceNumber() };
                 panel.invoke_copy();
                 self.seq = unsafe { GetClipboardSequenceNumber() };
                 if before == self.seq || host.borrow().copied != 1 { return Err("copy failed".into()); }
             }
-            5 => {
+            6 => {
                 if host.borrow().received != 2 { return Err("writeback loop".into()); }
                 panel.invoke_paste();
             }
-            6 => {
+            7 => {
                 if host.borrow().pasted != 1 { return Ok(false); }
                 let peer = self.peer.as_mut().unwrap();
                 peer.request("CHECK_A")?;
                 if host.borrow().received != 2 { return Err("paste loop".into()); }
                 send_chord(peer.target.root as HWND,peer.target.pid)?;
             }
-            7 => {
+            8 => {
                 if !focused(panel) || !panel.get_pasteable() { return Ok(false); }
                 let row = panel.get_entries().row_data(0).ok_or("missing selection")?;
                 panel.invoke_choose(row.key);
@@ -119,16 +137,18 @@ impl Driver {
                 self.seq = unsafe { GetClipboardSequenceNumber() };
                 self.peer.as_mut().unwrap().restore()?;
             }
-            8 => {
+            9 => {
                 if panel.get_pasteable() || focused(panel) { return Ok(false); }
                 panel.invoke_paste();
                 if self.seq != unsafe { GetClipboardSequenceNumber() } || host.borrow().pasted != 1 { return Err("paste after blur".into()); }
+                self.evidence.insert("cancelled".into(), (self.seq == unsafe { GetClipboardSequenceNumber() }
+                    && host.borrow().pasted == 1 && host.borrow().session.target.is_none()).into());
                 panel.invoke_capture();
                 if panel.get_listening() || host.borrow().received != 2 { return Err("unexpected writeback".into()); }
                 self.seq = unsafe { GetClipboardSequenceNumber() };
                 self.peer.as_mut().unwrap().request("COPY_U")?;
             }
-            9 => {
+            10 => {
                 // A distinct copy must occur while paused, without changing the stored row.
                 let (rows, count) = host.borrow().store.page("", 0)?;
                 if self.seq == unsafe { GetClipboardSequenceNumber() } || panel.get_listening()
@@ -139,15 +159,19 @@ impl Driver {
                 self.peer.take().unwrap().close()?;
                 show(panel,host,None)?;
             }
-            10 => {
+            11 => {
                 if !panel.window().is_visible() || panel.get_entries().row_count()!=1 { return Err("panel not restored".into()); }
                 if !panel.get_search_focused() { return Err("search not focused after reopen".into()); }
-                let evidence = serde_json::json!({
-                    "ignoredAfterPause":!panel.get_listening() && host.borrow().received == 2,
-                    "captureOff":true, "captured":true, "deduplicated":true, "searched":true,
-                    "copied":host.borrow().copied == 1, "pasted":host.borrow().pasted == 1, "writebackSuppressed":host.borrow().received == 2, "localeSaved":true, "cancelled":true,
-                    "visible":true, "searchFocused":true, "count":panel.get_entries().row_count(), "recovered":self.recovered
-                });
+                let h = host.borrow();
+                let mut evidence = self.evidence.clone();
+                for (name, value) in [
+                    ("ignoredAfterPause", !panel.get_listening() && h.received == 2),
+                    ("captured", h.received >= 1), ("deduplicated", h.received == 2 && h.store.page("", 0)?.1 == 1),
+                    ("copied", h.copied == 1), ("pasted", h.pasted == 1), ("writebackSuppressed", h.received == 2),
+                    ("localeSaved", !h.store.chinese()), ("visible", panel.window().is_visible()),
+                    ("searchFocused", panel.get_search_focused()), ("recovered", self.recovered),
+                ] { evidence.insert(name.into(), value.into()); }
+                evidence.insert("count".into(), panel.get_entries().row_count().into());
                 let tmp = self.root.join("ready.tmp");
                 fs::write(&tmp,serde_json::to_vec(&evidence)?)?;
                 fs::rename(tmp,self.root.join("ready.json"))?;
@@ -166,7 +190,7 @@ pub(super) fn start(p: &DesktopPanel, host: &Shared, root: PathBuf) -> Result<Pr
     let shared = host.clone();
     let complete = Rc::new(Cell::new(false));
     let done = complete.clone();
-    let driver = RefCell::new(Driver { root, phase:0, peer:None, recovered:false, seq:0, started:Instant::now() });
+    let driver = RefCell::new(Driver { root, phase:0, peer:None, recovered:false, evidence:Default::default(), seq:0, started:Instant::now() });
     timer.start(slint::TimerMode::Repeated,Duration::from_millis(150),move || {
         let Some(p) = weak.upgrade() else { return };
         let mut state = driver.borrow_mut();
@@ -175,7 +199,7 @@ pub(super) fn start(p: &DesktopPanel, host: &Shared, root: PathBuf) -> Result<Pr
             Ok(true) => { done.set(true); p.invoke_exit_app(); },
             Err(_) => {
                 eprintln!("DESKTOP_STAGE {}",state.phase);
-                if state.phase == 6 {
+                if state.phase == 7 {
                     let editor = state.peer.as_ref().is_some_and(|peer| peer.target.focused());
                     eprintln!("DESKTOP_PASTE hidden={} original={} delivered={}",
                         !p.window().is_visible(), editor, shared.borrow().pasted == 1);

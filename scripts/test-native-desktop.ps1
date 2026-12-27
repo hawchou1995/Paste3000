@@ -37,7 +37,7 @@ $script:ExitCleanup = 7
 $script:LockExitCode = 32
 $script:ReadyTimeoutMs = 90000
 $script:ExitTimeoutMs = 30000
-$script:BoolFields = @('captureOff', 'ignoredAfterPause', 'captured', 'deduplicated', 'searched', 'copied', 'pasted', 'writebackSuppressed', 'localeSaved', 'cancelled', 'visible')
+$script:BoolFields = @('captureOff', 'ignoredAfterPause', 'captured', 'deduplicated', 'searched', 'copied', 'pasted', 'writebackSuppressed', 'localeSaved', 'cancelled', 'visible', 'searchFocused', 'repeatHotkey', 'preeditBlocked')
 $script:owned = [System.Collections.Generic.List[Diagnostics.Process]]::new()
 $script:root = $null
 $script:tmpOutput = $null
@@ -125,6 +125,8 @@ try {
     $state = Wait-Ready $p1 $root $script:ReadyTimeoutMs $false
     if ($state -ne 'ok') { Fail $state $script:ExitProgram }
 
+    $firstEvidence = [IO.File]::ReadAllText((Join-Path $root 'ready.json')) | ConvertFrom-Json -AsHashtable
+    if (!(Test-ReadyEvidence $firstEvidence $false)) { Fail 'first-evidence' $script:ExitProgram }
     # Same command, same root: the directory lock must reject the second process with code 32.
     $p2 = Start-Guest $exePath $root
     $dupCode = Wait-GuestExit $p2 $script:ExitTimeoutMs 'duplicate-timeout'
@@ -142,8 +144,10 @@ try {
     $p3 = Start-Guest $exePath $root
     $state = Wait-Ready $p3 $root $script:ReadyTimeoutMs $true
     if ($state -ne 'ok') { Fail ('reopen-' + $state) $script:ExitProgram }
+    $secondEvidence = [IO.File]::ReadAllText((Join-Path $root 'ready.json')) | ConvertFrom-Json -AsHashtable
+    if (!(Test-ReadyEvidence $secondEvidence $true)) { Fail 'reopen-evidence' $script:ExitProgram }
     $reopened = $true
-    $recovered = $true
+    $recovered = $secondEvidence['recovered']
 
     [IO.File]::WriteAllText((Join-Path $root 'stop'), '')
     if ((Wait-GuestExit $p3 $script:ExitTimeoutMs 'reopen-exit-timeout') -ne 0) { Fail 'reopen-clean-exit' $script:ExitProgram }
@@ -166,24 +170,16 @@ try {
     $invalidSettingsRejected = $true
 
     $evidence = [ordered]@{
-        captureOff = $true
-        ignoredAfterPause = $true
-        captured = $true
-        deduplicated = $true
-        searched = $true
-        copied = $true
-        pasted = $true
-        writebackSuppressed = $true
-        localeSaved = $true
-        cancelled = $true
-        visible = $true
-        count = 1
+        count = $secondEvidence['count']
         exclusive = $exclusive
         reopened = $reopened
         invalidSettingsRejected = $invalidSettingsRejected
         cleanExit = $cleanExit
         recovered = $recovered
         nativeFilesPresent = $true
+    }
+    foreach ($key in $script:BoolFields) {
+        $evidence[$key] = $firstEvidence[$key] -and $secondEvidence[$key]
     }
     $script:tmpOutput = $outputPath + '.tmp.' + [guid]::NewGuid().ToString('N')
     [IO.File]::WriteAllText($script:tmpOutput, ($evidence | ConvertTo-Json -Depth 3), [Text.UTF8Encoding]::new($false))

@@ -27,6 +27,19 @@ impl<T> Session<T> {
         self.epoch
     }
 
+    /// Publish before registering the listener. A failed opt-in retires this generation.
+    pub(super) fn change_capture(&mut self, stamp: &std::sync::atomic::AtomicU64,
+        register: impl FnOnce(bool) -> Result<(), String>) -> Result<(), String> {
+        use std::sync::atomic::Ordering;
+        let enable = !self.accepts(self.epoch);
+        stamp.store(self.toggle(), Ordering::Release);
+        if let Err(error) = register(enable) {
+            if enable { stamp.store(self.toggle(), Ordering::Release); }
+            return Err(error);
+        }
+        Ok(())
+    }
+
     pub(super) fn accepts(&self, epoch: u64) -> bool {
         self.epoch == epoch && epoch % 2 == 1
     }
@@ -98,6 +111,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn listener_sees_live_generation_before_first_callback() {
+        use std::sync::atomic::{AtomicU64,Ordering};
+        let stamp=AtomicU64::new(0);
+        let mut state=Session::<u8>::default();
+        let mut at_start=0;
+        state.change_capture(&stamp, |on| { assert!(on); at_start=stamp.load(Ordering::Acquire); Ok(()) }).unwrap();
+        assert!(state.accepts(at_start));
+        state.change_capture(&stamp, |on| { assert!(!on); Ok(()) }).unwrap();
+        assert!(!state.accepts(at_start));
+        assert!(state.change_capture(&stamp, |_| Err("no listener".into())).is_err());
+        assert!(!state.accepts(stamp.load(Ordering::Acquire)));
+    }
+
+    #[test]
     fn capture_only_accepts_the_current_opt_in_epoch() {
         let mut state = Session::<u8>::default();
         assert!(!state.accepts(0));
@@ -125,6 +152,19 @@ mod tests {
         state.select("a", &["a"]);
         assert_eq!(state.take_paste(true), Some((3, "a".into())));
         assert!(state.take_paste(true).is_none());
+    }
+
+    #[test]
+    fn preedit_cannot_consume_a_preexisting_selected_row() {
+        let mut state = Session::default();
+        state.wake(Some(9));
+        state.select("a", &["a"]);
+        state.set_preedit(true);
+        // A preedit event can race with a stale renderer selection.
+        state.selected=Some("a".into());
+        assert!(state.take_paste(true).is_none());
+        assert_eq!(state.target,Some(9));
+        assert_eq!(state.selected.as_deref(),Some("a"));
     }
 
     #[test]

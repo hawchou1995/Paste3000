@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.6.0-alpha.30] - Candidate
+
+- Keep the active search and paste target on a second hotkey. Capture the first copy after enabling history. Preserve negative numbers in ruled tables and cancel writeback suppression when a clipboard write fails.
+
 ## [0.6.0-alpha.29] - Candidate
 
 - Keep an incoming batch available for review if the Android screen closes during confirmation. Reopen the preview to retry. A stale screen cannot acknowledge a newer delivery.

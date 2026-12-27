@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory = $true)][string]$ExePath,
-    [string]$Version = '0.6.0-alpha.29',
+    [string]$Version = '0.6.0-alpha.30',
     [string]$OutputDirectory = (Join-Path $PSScriptRoot 'dist'),
     [string]$MakensisPath,
     [string]$IconPath,

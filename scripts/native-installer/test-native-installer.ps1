@@ -2,7 +2,7 @@ param(
     [Parameter(Mandatory = $true)][string]$InstallerPath,
     [string]$SourceExePath,
     [string]$ExpectedExeSha256,
-    [string]$Version = '0.6.0-alpha.29',
+    [string]$Version = '0.6.0-alpha.30',
     [string]$ReportPath,
     [switch]$KeepInstalled
 )

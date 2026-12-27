@@ -1,7 +1,7 @@
 name: Paste3000 native Slint guest
 on:
   push:
-    branches: [feat/paste3000-native-alpha.29]
+    branches: [feat/paste3000-native-alpha.30]
   workflow_dispatch:
 permissions:
   contents: read

@@ -8,7 +8,7 @@ Unicode true
 RequestExecutionLevel user
 
 !ifndef PASTE3000_VERSION
-  !define PASTE3000_VERSION "0.6.0-alpha.29"
+  !define PASTE3000_VERSION "0.6.0-alpha.30"
 !endif
 !ifndef STAGING_DIR
   !error "STAGING_DIR is required (directory containing Paste3000-Native-Alpha.exe)"

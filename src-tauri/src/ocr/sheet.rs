@@ -116,14 +116,16 @@ pub(crate) fn copy(table: &Table, guard: &WritebackGuard) -> Result<()> {
     }
     let ctx =
         ClipboardContext::new().map_err(|_| AppError::Clipboard("Clipboard unavailable".into()))?;
-    for value in [&text, &html] {
-        guard.suppress(crate::db::items::content_hash(ClipboardKind::Text, value));
-    }
-    ctx.set(vec![
-        ClipboardContent::Text(text),
-        ClipboardContent::Html(html),
-    ])
-    .map_err(|_| AppError::Clipboard("Could not copy the table".into()))
+    let hashes =
+        [&text, &html].map(|value| crate::db::items::content_hash(ClipboardKind::Text, value));
+    guard
+        .with_writeback(hashes, || {
+            ctx.set(vec![
+                ClipboardContent::Text(text),
+                ClipboardContent::Html(html),
+            ])
+        })
+        .map_err(|_| AppError::Clipboard("Could not copy the table".into()))
 }
 
 #[cfg(any(windows, test))]

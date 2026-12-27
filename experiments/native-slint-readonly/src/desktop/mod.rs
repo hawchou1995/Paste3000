@@ -34,6 +34,7 @@ struct Host {
     platform: Platform,
     session: Session<Target>,
     epoch: Arc<AtomicU64>,
+    refocused: usize,
     received: usize,
     copied: usize,
     pasted: usize,
@@ -127,18 +128,12 @@ fn dismiss(p: &DesktopPanel, host: &Shared) {
 }
 
 fn toggle(p: &DesktopPanel, h: &mut Host) {
-    let enable = !h.session.accepts(h.session.epoch);
-    // The worker serializes notifications and commands. Invalidate all pending
-    // events before an opt-out, even if listener removal reports an error.
-    if !enable {
-        h.epoch.store(h.session.toggle(), Ordering::Release);
-        p.set_listening(false);
-    }
-    if h.platform.capture(enable).is_err() {
+    let result = h.session.change_capture(&h.epoch, |enable| h.platform.capture(enable));
+    let enabled = h.session.accepts(h.session.epoch);
+    p.set_listening(enabled);
+    if result.is_err() {
         status(p,"无法切换记录，请退出后重试", "Capture unavailable. Restart to retry.");
-    } else if enable {
-        h.epoch.store(h.session.toggle(), Ordering::Release);
-        p.set_listening(true);
+    } else if enabled {
         status(p,"记录已开启", "Capture enabled");
     } else {
         status(p,"记录已暂停", "Capture paused");
@@ -205,6 +200,12 @@ fn bind(p: &DesktopPanel, host: &Shared, rx: mpsc::Receiver<(u64,Event)>) {
                         refresh(&p, &mut h, 0);
                     } else {
                         status(&p, "此条未保存", "Item was not saved");
+                    }
+                }
+                Event::Refocus => {
+                    if focused(&p) {
+                        shared.borrow_mut().refocused += 1;
+                        if !composing(&p) && !shared.borrow().session.preedit() { p.invoke_focus_search(); }
                     }
                 }
                 Event::Wake(t) => { let _ = show(&p,&shared,Some(t)); }
@@ -344,7 +345,7 @@ pub(crate) fn run(guest_root: Option<&Path>) -> Result<()> {
             let _ = weak.upgrade_in_event_loop(|p|p.invoke_dispatch());
         }
     }).map_err(|_| "Native tray or Ctrl + Shift + F8 unavailable")?;
-    let host = Rc::new(RefCell::new(Host { store, platform, epoch, session:Session::default(), received:0, copied:0, pasted:0 }));
+    let host = Rc::new(RefCell::new(Host { store, platform, epoch, session:Session::default(), refocused:0, received:0, copied:0, pasted:0 }));
     bind(&panel,&host,rx);
     show(&panel,&host,None)?;
     let probe = if guest_root.is_some() { Some(guest::start(&panel,&host,parent)?) } else { None };

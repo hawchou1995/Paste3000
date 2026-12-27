@@ -102,6 +102,7 @@ impl Target {
 }
 
 pub(super) enum Event {
+    Refocus,
     Wake(Target),
     Text(String),
     Show,
@@ -323,6 +324,13 @@ impl ThreadState {
     }
 
     fn on_hotkey(&mut self) {
+        let foreground = unsafe { GetForegroundWindow() };
+        let mut foreground_pid = 0;
+        if !foreground.is_null() { unsafe { GetWindowThreadProcessId(foreground, &mut foreground_pid) }; }
+        if foreground_pid == self.own_pid {
+            self.events.push_back(Event::Refocus);
+            return;
+        }
         let Some((root, focus, pid, thread)) = focus_snapshot() else {
             self.current_target = None;
             self.events.push_back(Event::Show);

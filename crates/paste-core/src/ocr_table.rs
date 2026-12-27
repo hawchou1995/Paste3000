@@ -87,6 +87,13 @@ impl Table {
 /// Neutralize control characters and spreadsheet formula prefixes in exported cell text.
 fn guard_formula(text: &str) -> String {
     let cleaned: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    // Preserve signed amounts only when every character belongs to a decimal literal.
+    if let Some(amount) = cleaned.strip_prefix('-') {
+        let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        if digits(amount) || amount.split_once('.').is_some_and(|(a, b)| digits(a) && digits(b)) {
+            return cleaned;
+        }
+    }
     let trimmed = cleaned.trim_start();
     if matches!(trimmed.as_bytes().first().copied(), Some(b'=' | b'+' | b'-' | b'@')) {
         let mut guarded = String::with_capacity(cleaned.len() + 1);

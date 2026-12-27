@@ -102,6 +102,16 @@ fn serialization_escapes_html_and_neutralizes_formulas_and_line_breaks() {
 }
 
 #[test]
+fn copies_negative_numbers_but_never_arithmetic_or_formula_prefixes() {
+    for (input,expected) in [("-12","-12"),("-7.50","-7.50"),("-1+2","'-1+2"),
+                             ("-3E+10","'-3E+10"),("-@A1","'-@A1"),("-1\t2","'-1 2")] {
+        let t=Table { rows:1, columns:1, cells:vec![Cell { row:0,column:0,colspan:1,text:input.into() }] };
+        assert_eq!(t.tsv(), expected);
+        assert!(t.html().contains(&format!("<td>{}</td>",expected.replace("'", "&#39;"))));
+    }
+}
+
+#[test]
 fn rejects_missing_grid_invalid_bounds_privacy_size_and_ambiguity() {
     let (base_doc, base_gray) = ruled_fixture();
     assert!(ruled_table(&base_doc, &base_gray).is_some());
