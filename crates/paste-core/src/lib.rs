@@ -16,6 +16,7 @@ pub mod history_view;
 pub mod history_write;
 pub mod image_text;
 pub mod ocr_layout;
+pub mod ocr_table;
 pub mod paths;
 pub mod secrets;
 pub mod settings;

@@ -4,11 +4,20 @@ pub(super) struct Session<T> {
     pub(super) target: Option<T>,
     pub(super) offset: i64,
     pub(super) epoch: u64,
+    pub(super) revision: u64,
+    preedit: bool,
 }
 
 impl<T> Default for Session<T> {
     fn default() -> Self {
-        Self { selected: None, target: None, offset: 0, epoch: 0 }
+        Self {
+            selected: None,
+            target: None,
+            offset: 0,
+            epoch: 0,
+            revision: 0,
+            preedit: false,
+        }
     }
 }
 
@@ -23,15 +32,44 @@ impl<T> Session<T> {
     }
 
     pub(super) fn wake(&mut self, target: Option<T>) {
+        self.revision = self.revision.wrapping_add(1);
         self.target = target;
         self.selected = None;
+        self.preedit = false;
     }
 
+    /// Losing focus or hiding the panel cancels any pending selection/target.
+    /// The revision is intentionally kept so the panel's own hide for a
+    /// confirmed paste does not cancel that in-flight paste.
     pub(super) fn blur(&mut self) {
         self.target = None;
+        self.selected = None;
+        self.preedit = false;
+    }
+
+    /// An explicit cancel also invalidates any paste timer started earlier.
+    pub(super) fn cancel(&mut self) {
+        self.blur();
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    pub(super) fn preedit(&self) -> bool {
+        self.preedit
+    }
+
+    /// IME composition text must never become a row selection or paste input.
+    pub(super) fn set_preedit(&mut self, active: bool) {
+        self.preedit = active;
+        if active {
+            self.selected = None;
+        }
     }
 
     pub(super) fn select(&mut self, id: &str, visible: &[&str]) {
+        if self.preedit {
+            self.selected = None;
+            return;
+        }
         self.selected = (!id.is_empty() && visible.contains(&id)).then(|| id.to_owned());
     }
 
@@ -41,9 +79,17 @@ impl<T> Session<T> {
     }
 
     pub(super) fn take_paste(&mut self, focused: bool) -> Option<(T, String)> {
+        if !focused {
+            self.target = None;
+            self.selected = None;
+            return None;
+        }
+        if self.preedit {
+            return None;
+        }
         let target = self.target.take()?;
-        if !focused { return None; }
-        Some((target, self.selected.take()?))
+        let selected = self.selected.take()?;
+        Some((target, selected))
     }
 }
 
@@ -94,5 +140,61 @@ mod tests {
         assert!(state.selected.is_none());
         state.navigate(-20);
         assert_eq!(state.offset, 0);
+    }
+
+    #[test]
+    fn preedit_blocks_selection_and_paste_without_consuming_target() {
+        let mut state = Session::default();
+        state.wake(Some(9));
+        state.set_preedit(true);
+        assert!(state.preedit());
+        state.select("a", &["a"]);
+        assert!(state.selected.is_none());
+        assert!(state.take_paste(true).is_none());
+        assert!(state.target.is_some());
+        state.set_preedit(false);
+        state.select("a", &["a"]);
+        assert_eq!(state.take_paste(true), Some((9, "a".into())));
+    }
+
+    #[test]
+    fn wake_and_cancel_invalidate_pending_paste_revision_but_blur_does_not() {
+        let mut state = Session::default();
+        state.wake(Some(1));
+        state.select("a", &["a"]);
+        let first = state.revision;
+        assert_eq!(state.take_paste(true), Some((1, "a".into())));
+        state.wake(Some(2));
+        assert_ne!(state.revision, first);
+        state.select("a", &["a"]);
+        let second = state.revision;
+        state.blur();
+        assert_eq!(state.revision, second);
+        state.cancel();
+        assert_ne!(state.revision, second);
+        assert!(state.selected.is_none());
+        assert!(state.target.is_none());
+        assert!(state.take_paste(true).is_none());
+    }
+
+    #[test]
+    fn blur_clears_selection_as_well_as_target() {
+        let mut state = Session::default();
+        state.wake(Some(1));
+        state.select("a", &["a"]);
+        state.blur();
+        assert!(state.selected.is_none());
+        assert!(state.target.is_none());
+        assert!(state.take_paste(true).is_none());
+    }
+
+    #[test]
+    fn unfocused_paste_does_not_leave_selection_behind() {
+        let mut state = Session::default();
+        state.wake(Some(1));
+        state.select("a", &["a"]);
+        assert!(state.take_paste(false).is_none());
+        assert!(state.selected.is_none());
+        assert!(state.target.is_none());
     }
 }

@@ -369,6 +369,13 @@ export const installPaddleOcrPack = async () =>
 export const uninstallPaddleOcrPack = async (preset: PaddlePreset) =>
   call<boolean>(TAURI_COMMAND.UNINSTALL_PADDLE_OCR_PACK, "commands:labels.uninstallPaddleOcrPack", { preset });
 
+/** Return dimensions only. OCR text never crosses this command boundary. */
+export const copyOcrTable = (id: string, contentHash: string) => {
+  return invoke<{ rows: number; columns: number } | null>(
+    TAURI_COMMAND.COPY_OCR_TABLE, { id, contentHash },
+  );
+};
+
 export const saveOcrLayout = async (id: string, provider?: LocalOcrProvider, cloudProvider?: CloudOcrProvider) => {
   return await call<boolean>(
     TAURI_COMMAND.SAVE_OCR_LAYOUT,

@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "png": {
+    "width": 1200,
+    "height": 640,
+    "columns": [40, 420, 800, 1160],
+    "rows": [40, 190, 300, 420, 540],
+    "line_width": 6,
+    "title_font_px": 72,
+    "cell_font_px": 56,
+    "font_family": "Arial"
+  },
+  "grid": [
+    ["INVOICE", null, null],
+    ["ITEM", "QTY", "COST"],
+    ["", "12", "45"],
+    ["BOOK", "", "90"]
+  ],
+  "expected_words": ["INVOICE", "ITEM", "QTY", "COST", "12", "45", "BOOK", "90"],
+  "title_merge": [0, 0, 0, 2]
+}

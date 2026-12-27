@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.6.0-alpha.28] - Candidate
+
+- Try the Slint panel with a separate Windows installer. Focus search on open and discard queued captures on pause. Copy ruled tables from local OCR with blank cells and spanning headings, or choose approximate TSV when the grid is unclear.
+
 ## [0.6.0-alpha.27] - Candidate
 
 - On Android, opt in to exchange approved encrypted text in the background. Pending items survive a network outage. Preview incoming batches, pause or resume at any time. Android power saving can delay checks.

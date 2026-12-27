@@ -1,6 +1,6 @@
 [package]
 name = "paste3000-core"
-version = "0.6.0-alpha.27"
+version = "0.6.0-alpha.28"
 edition = "2021"
 license = "Apache-2.0"
 publish = false

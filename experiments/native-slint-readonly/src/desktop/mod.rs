@@ -9,13 +9,23 @@ use panel::{DesktopPanel, Entry};
 use platform::{Event, Platform, Target};
 use session::Session;
 use slint::{
-    winit_030::{winit::{event::WindowEvent, raw_window_handle::{HasWindowHandle, RawWindowHandle}}, EventResult, WinitWindowAccessor},
+    winit_030::{winit::{event::{Ime, WindowEvent}, raw_window_handle::{HasWindowHandle, RawWindowHandle}}, EventResult, WinitWindowAccessor},
     ComponentHandle, Model, ModelRc, Timer,
 };
 use std::{cell::RefCell, error::Error, path::{Path, PathBuf}, rc::Rc,
     sync::{atomic::{AtomicU64, Ordering}, mpsc, Arc}, time::Duration};
 use store::Store;
-use windows_sys::Win32::{Foundation::HWND, UI::WindowsAndMessaging::{GetForegroundWindow, IsWindowVisible, SetForegroundWindow}};
+use windows_sys::Win32::{
+    Foundation::HWND,
+    System::Threading::{AttachThreadInput, GetCurrentThreadId},
+    UI::{
+        Input::KeyboardAndMouse::SetFocus,
+        WindowsAndMessaging::{
+            BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsWindowVisible,
+            SetForegroundWindow,
+        },
+    },
+};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -40,6 +50,36 @@ fn hwnd(panel: &DesktopPanel) -> Option<HWND> {
 
 fn focused(panel: &DesktopPanel) -> bool {
     hwnd(panel).is_some_and(|h| unsafe { IsWindowVisible(h) != 0 && GetForegroundWindow() == h })
+}
+
+fn composing(panel: &DesktopPanel) -> bool {
+    hwnd(panel).is_some_and(platform::ime_composing)
+}
+
+/// Raise the panel and move Slint's keyboard focus into the real search field.
+fn activate(panel: &DesktopPanel) {
+    if let Some(window) = hwnd(panel) {
+        unsafe {
+            let foreground = GetForegroundWindow();
+            let mut pid = 0u32;
+            let target = if foreground.is_null() {
+                0
+            } else {
+                GetWindowThreadProcessId(foreground, &mut pid)
+            };
+            let current = GetCurrentThreadId();
+            let attached = target != 0
+                && target != current
+                && AttachThreadInput(current, target, 1) != 0;
+            SetForegroundWindow(window);
+            BringWindowToTop(window);
+            SetFocus(window);
+            if attached {
+                AttachThreadInput(current, target, 0);
+            }
+        }
+    }
+    panel.invoke_focus_search();
 }
 
 fn status(p: &DesktopPanel, zh: &str, en: &str) {
@@ -75,13 +115,14 @@ fn show(p: &DesktopPanel, host: &Shared, target: Option<Target>) -> Result<()> {
     status(p, "Ctrl + Shift + F8 唤出 · 关闭窗口后驻留托盘", "Ctrl + Shift + F8 to show · Close to keep running");
     drop(h);
     p.show()?;
-    if let Some(window) = hwnd(p) { unsafe { SetForegroundWindow(window); } }
+    activate(p);
     Ok(())
 }
 
 fn dismiss(p: &DesktopPanel, host: &Shared) {
-    host.borrow_mut().session.blur();
+    host.borrow_mut().session.cancel();
     p.set_pasteable(false);
+    p.set_selection("".into());
     let _ = p.hide();
 }
 
@@ -105,27 +146,46 @@ fn toggle(p: &DesktopPanel, h: &mut Host) {
 }
 
 fn paste(p: &DesktopPanel, host: &Shared) {
-    let choice = host.borrow_mut().session.take_paste(focused(p));
+    if composing(p) {
+        host.borrow_mut().session.select("", &[]);
+        p.set_selection("".into());
+        return;
+    }
+    let mut h = host.borrow_mut();
+    if h.session.preedit() {
+        return;
+    }
+    let revision = h.session.revision;
+    let choice = h.session.take_paste(focused(p));
+    drop(h);
     p.set_pasteable(false);
     p.set_selection("".into());
-    let Some((target,id)) = choice else { return };
+    let Some((target, id)) = choice else { return };
     let Ok(text) = host.borrow().store.resolve(&id) else {
         status(p, "所选文本已不可用", "Selected text is unavailable");
         return;
     };
-    if !focused(p) || p.hide().is_err() { return; }
+    if !focused(p) || composing(p) || p.hide().is_err() {
+        return;
+    }
     // Never force another process to the foreground. Only the same editor
     // restored automatically by Windows is allowed to receive a paste.
     let weak = p.as_weak();
-    let host = host.clone();
+    let weak_host = Rc::downgrade(host);
     Timer::single_shot(Duration::from_millis(45), move || {
         let Some(p) = weak.upgrade() else { return };
-        if p.window().is_visible() { return; }
+        if p.window().is_visible() {
+            return;
+        }
+        let Some(host) = weak_host.upgrade() else { return };
         let mut h = host.borrow_mut();
+        if h.session.revision != revision {
+            return;
+        }
         if target.foreground() && h.platform.paste(target, &text).is_ok() {
             h.pasted += 1;
         } else {
-            status(&p,"已取消粘贴，原编辑框不可用", "Paste cancelled. Original editor unavailable.");
+            status(&p, "已取消粘贴，原编辑框不可用", "Paste cancelled. Original editor unavailable.");
         }
     });
 }
@@ -180,16 +240,32 @@ fn bind(p: &DesktopPanel, host: &Shared, rx: mpsc::Receiver<(u64,Event)>) {
     let weak = p.as_weak();
     let shared = host.clone();
     p.on_choose(move |id| if let Some(p) = weak.upgrade() {
+        if composing(&p) {
+            shared.borrow_mut().session.select("", &[]);
+            p.set_selection("".into());
+            return;
+        }
         let keys = p.get_entries().iter().map(|r|r.key).collect::<Vec<_>>();
         let visible = keys.iter().map(|k|k.as_str()).collect::<Vec<_>>();
         let mut h = shared.borrow_mut();
+        if h.session.preedit() {
+            drop(h);
+            p.set_selection("".into());
+            return;
+        }
         h.session.select(id.as_str(),&visible);
         p.set_selection(h.session.selected.as_deref().unwrap_or_default().into());
     });
     let weak = p.as_weak();
     let shared = host.clone();
     p.on_copy(move || if let Some(p) = weak.upgrade() {
+        if composing(&p) {
+            return;
+        }
         let mut h = shared.borrow_mut();
+        if h.session.preedit() {
+            return;
+        }
         let Some(id) = h.session.selected.as_deref() else { return };
         if h.store.resolve(id).and_then(|s| h.platform.copy(&s)).is_ok() {
             h.copied += 1;
@@ -206,16 +282,41 @@ fn bind(p: &DesktopPanel, host: &Shared, rx: mpsc::Receiver<(u64,Event)>) {
     let weak = p.as_weak();
     let shared = host.clone();
     p.window().on_close_requested(move || {
-        shared.borrow_mut().session.blur();
-        if let Some(p) = weak.upgrade() { p.set_pasteable(false); }
+        shared.borrow_mut().session.cancel();
+        if let Some(p) = weak.upgrade() {
+            p.set_pasteable(false);
+            p.set_selection("".into());
+        }
         slint::CloseRequestResponse::HideWindow
     });
     let weak = p.as_weak();
     let shared = host.clone();
     p.window().on_winit_window_event(move |_,event| {
-        if matches!(event,WindowEvent::Focused(false)) {
-            shared.borrow_mut().session.blur();
-            if let Some(p) = weak.upgrade() { p.set_pasteable(false); }
+        match event {
+            WindowEvent::Focused(false) => {
+                shared.borrow_mut().session.blur();
+                if let Some(p) = weak.upgrade() {
+                    p.set_pasteable(false);
+                    p.set_selection("".into());
+                }
+            }
+            WindowEvent::Focused(true) => {
+                if let Some(p) = weak.upgrade() {
+                    if p.window().is_visible() {
+                        p.invoke_focus_search();
+                    }
+                }
+            }
+            WindowEvent::Ime(ime) => {
+                let active = matches!(ime, Ime::Preedit(text, _) if !text.is_empty());
+                shared.borrow_mut().session.set_preedit(active);
+                if active {
+                    if let Some(p) = weak.upgrade() {
+                        p.set_selection("".into());
+                    }
+                }
+            }
+            _ => {}
         }
         EventResult::Propagate
     });
@@ -247,7 +348,27 @@ pub(crate) fn run(guest_root: Option<&Path>) -> Result<()> {
     bind(&panel,&host,rx);
     show(&panel,&host,None)?;
     let probe = if guest_root.is_some() { Some(guest::start(&panel,&host,parent)?) } else { None };
-    slint::run_event_loop_until_quit()?;
-    if let Some(probe) = probe { probe.finish()?; }
+    let loop_result = slint::run_event_loop_until_quit();
+    let probe_result = match probe { Some(probe) => probe.finish(), None => Ok(()) };
+    // Drop callbacks and timers before the host so the platform thread and the
+    // exclusive store are released before this function returns.
+    drop(panel);
+    drop(host);
+    loop_result?;
+    probe_result?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn exit_releases_panel_callbacks_before_host_and_paste_timer_is_weak() {
+        let source = include_str!("mod.rs");
+        let production = source.split("#[cfg(test)]").next().unwrap();
+        let exit = production.split("let loop_result").nth(1).unwrap();
+        let panel = exit.find("drop(panel);").unwrap();
+        let host = exit.find("drop(host);").unwrap();
+        assert!(panel < host);
+        assert!(production.contains("let weak_host = Rc::downgrade(host);"));
+    }
 }

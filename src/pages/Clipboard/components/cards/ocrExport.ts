@@ -1,3 +1,14 @@
+/** Structured export needs a current, eligible image and a local Windows OCR result. */
+export const canCopyRuledTable = (source: {
+  enabled: boolean;
+  provider?: string;
+  currentHash: string;
+  resultHash?: string;
+}) => {
+  return source.enabled && source.provider === "native" &&
+    source.currentHash.length > 0 && source.currentHash === source.resultHash;
+};
+
 /** Convert detected rows into safe plain text for spreadsheet or Markdown paste. */
 const rows = (text: string) => {
   return text.split("\n").map((line) => {

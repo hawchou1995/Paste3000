@@ -1,9 +1,25 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  canCopyRuledTable,
   ocrMarkdown,
   ocrTsv,
 } from "../src/pages/Clipboard/components/cards/ocrExport.ts";
+
+test("structured export only uses eligible local recognition for the same image", () => {
+  const source = { enabled: true, provider: "native", currentHash: "image-1", resultHash: "image-1" };
+  assert.equal(canCopyRuledTable(source), true);
+  for (const change of [
+    { enabled: false }, { provider: "cloud" }, { provider: "paddleX" },
+    { resultHash: "image-2" }, { currentHash: "", resultHash: "" },
+  ]) {
+    assert.equal(canCopyRuledTable({ ...source, ...change }), false);
+  }
+});
+
+test("approximate TSV preserves existing empty fields and neutralizes formula-like text", () => {
+  assert.equal(ocrTsv("\t12\t45\nBOOK\t\t=90"), "\t12\t45\nBOOK\t\t'=90");
+});
 
 test("rectangular layout becomes markdown table", () => {
   assert.equal(

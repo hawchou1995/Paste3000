@@ -188,6 +188,39 @@ jobs:
       - shell: pwsh
         run: ./scripts/test-installer-smoke.ps1 -ArtifactDirectory installer
 
+  ocr-spreadsheet:
+    needs: windows
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: PasteAtlas-Windows-x64-unsigned
+          path: installer
+      - name: Validate the scoring rules for blank cells and merged headings
+        run: python -B -m unittest discover -s scripts/ocr-sheet-guest -p "test_*.py"
+      - name: Install LibreOffice in the disposable guest
+        shell: pwsh
+        run: |
+          if (!(Test-Path 'C:/Program Files/LibreOffice/program/soffice.exe')) {
+            choco install libreoffice-fresh -y --no-progress --limit-output
+            if ($LASTEXITCODE -notin 0,3010) { throw 'LibreOffice installation failed' }
+            $global:LASTEXITCODE = 0
+          }
+      - name: Paste local Windows OCR output from the installed application into Calc
+        shell: pwsh
+        run: ./scripts/test-installer-smoke.ps1 -ArtifactDirectory installer -VerifyOcrSheet
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Paste3000-ocr-sheet-report
+          path: ${{ runner.temp }}/paste3000-sheet-report/
+          if-no-files-found: warn
+
   storage-recovery-guest:
     if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.storage_recovery && (needs.windows.result == 'success' || (needs.windows.result == 'skipped' && inputs.storage_recovery_replay_run)) }}
     needs: windows
@@ -383,7 +416,7 @@ jobs:
           path: ${{ runner.temp }}/paste3000-sync-ui/
           if-no-files-found: error
   image-selection-browser-fixture:
-    if: ${{ github.event_name == 'pull_request' || inputs.image_selection_ui }}
+    if: ${{ github.event_name == 'pull_request' || inputs.image_selection_ui || (inputs.storage_recovery && !inputs.storage_recovery_replay_run) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:

@@ -163,6 +163,11 @@ fn ensure_storage_error_visible() {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--ocr-table-guest")) {
+        if ocr::sheet::guest().is_err() { std::process::exit(2); }
+        return;
+    }
     admin::handle_startup_auto_elevation();
 
     // Webview target 把日志回灌到前端 devtools console，只在 dev 启用；
@@ -242,6 +247,7 @@ pub fn run() {
         commands::read_clipboard,
         commands::preview_ai_input,
         commands::save_ocr_layout,
+        commands::copy_ocr_table,
         commands::recognize_clipboard_image,
         commands::recognize_image_selection,
         commands::select_image_text,

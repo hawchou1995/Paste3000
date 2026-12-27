@@ -95,6 +95,13 @@ pub(super) async fn validate_digest(app: &AppHandle, id: &str, row_hash: &str, d
 }
 
 pub(super) async fn run(app: AppHandle, item: ClipboardItem) -> Result<(Recognition,String)> {
+    with_recognition(app, item, |doc, _, _| Ok(doc)).await
+}
+
+/// Transform the approved file in the same worker, without rereading a potentially different file.
+pub(super) async fn with_recognition<T: Send + 'static>(app: AppHandle, item: ClipboardItem,
+    convert: impl FnOnce(Recognition, &[u8], image::ImageFormat) -> Result<T> + Send + 'static,
+) -> Result<(T,String)> {
     if !cfg!(target_os="windows") || !allowed(&app,&item) {
         return Err(AppError::Clipboard("Local file OCR unavailable or disabled".into()));
     }
@@ -119,11 +126,12 @@ pub(super) async fn run(app: AppHandle, item: ClipboardItem) -> Result<(Recognit
     let (doc,digest)=tauri::async_runtime::spawn_blocking(move || {
         let bytes=local_file(&path)?;
         let digest=blake3::hash(&bytes).to_hex().to_string();
-        Ok::<_,AppError>((engine_format(&bytes,fmt)?,digest))
+        let recognition = engine_format(&bytes,fmt)?;
+        if !safe_text(&recognition.text) {
+            return Err(AppError::Clipboard("OCR empty, oversized, or possibly sensitive".into()));
+        }
+        Ok::<_,AppError>((convert(recognition, &bytes, fmt)?,digest))
     }).await.map_err(|_| AppError::Clipboard("OCR worker stopped".into()))??;
-    if !safe_text(&doc.text) {
-        return Err(AppError::Clipboard("OCR empty, oversized, or possibly sensitive".into()));
-    }
     validate_digest(&app,&item.id,&item.content_hash,&digest).await?;
     Ok((doc,digest))
 }

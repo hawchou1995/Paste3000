@@ -1,7 +1,7 @@
 name: Paste3000 native Slint guest
 on:
   push:
-    branches: [feat/paste3000-native-alpha.27]
+    branches: [feat/paste3000-native-alpha.28]
   workflow_dispatch:
 permissions:
   contents: read
@@ -35,6 +35,51 @@ jobs:
           path: experiments/native-slint-readonly/target/release/paste3000-native-readonly.exe
           if-no-files-found: error
           retention-days: 1
+  installed-slint:
+    needs: native-build
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: Paste3000-native-guest-exe
+          path: slint-source
+      - name: Test desktop and Chinese input evidence classification
+        shell: powershell
+        run: ./scripts/slint-desktop-acceptance/Test-DesktopAcceptanceContract.ps1
+      - name: Build and verify the independent user-level installer
+        shell: pwsh
+        run: |
+          $nsis = Join-Path ${env:ProgramFiles(x86)} 'NSIS/makensis.exe'
+          if (!(Test-Path $nsis)) { choco install nsis -y --no-progress --limit-output }
+          $exe = (Resolve-Path 'slint-source/paste3000-native-readonly.exe').Path
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          ./scripts/native-installer/build-native-installer.ps1 -ExePath $exe -OutputDirectory slint-installer -Version $version -MakensisPath $nsis
+          $installer = (Get-Item slint-installer/*-setup.exe).FullName
+          ./scripts/native-installer/test-native-installer.ps1 -InstallerPath $installer -SourceExePath $exe -Version $version
+          ./scripts/native-installer/test-native-installer.ps1 -InstallerPath $installer -SourceExePath $exe -Version $version -KeepInstalled -ReportPath "$env:RUNNER_TEMP/paste3000-native-installer-report/reinstall.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Paste3000-Slint-Windows-x64-unsigned
+          path: slint-installer/
+          if-no-files-found: error
+      - name: Drive the installed Slint LineEdit with Microsoft Pinyin
+        shell: powershell
+        run: |
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs/Paste3000-Native-Alpha/Paste3000-Native-Alpha.exe'
+          $out = Join-Path $env:RUNNER_TEMP 'paste3000-installed-slint'
+          powershell.exe -NoProfile -NonInteractive -STA -File scripts/slint-desktop-acceptance/Invoke-SlintDesktopAcceptance.ps1 -Exe $exe -OutDir $out -ProvisionChineseIme
+          if ($LASTEXITCODE -ne 0) { throw "Installed Slint acceptance incomplete (exit $LASTEXITCODE)" }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Paste3000-installed-slint-report
+          path: |
+            ${{ runner.temp }}/paste3000-installed-slint/
+            ${{ runner.temp }}/paste3000-native-installer-report/
+          if-no-files-found: warn
+
   native-readonly:
     needs: native-build
     runs-on: windows-latest

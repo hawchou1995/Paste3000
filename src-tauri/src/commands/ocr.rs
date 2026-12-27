@@ -51,6 +51,24 @@ pub fn close_image_selection(window: WebviewWindow, session_id: String) -> Resul
     Ok(())
 }
 
+/// Copy only a verified grid. An uncertain layout leaves the clipboard untouched.
+#[tauri::command]
+pub async fn copy_ocr_table(
+    app: AppHandle,
+    window: WebviewWindow,
+    id: String,
+    content_hash: String,
+    guard: tauri::State<'_, std::sync::Arc<crate::clipboard::WritebackGuard>>,
+) -> Result<Option<serde_json::Value>> {
+    let visible = || window.label() == crate::window::CLIPBOARD_WINDOW_LABEL && window.is_visible().unwrap_or(false);
+    if !visible() { return Err(AppError::Clipboard("Visible clipboard window required".into())); }
+    let _manual = begin_manual_ocr()?;
+    let Some(table) = crate::ocr::sheet::prepare(&app, &id, &content_hash).await? else { return Ok(None); };
+    if !visible() { return Err(AppError::Clipboard("Visible clipboard window required".into())); }
+    crate::ocr::sheet::copy(&table, &guard)?;
+    Ok(Some(serde_json::json!({ "rows":table.rows, "columns":table.columns })))
+}
+
 /// Save the selected image's local OCR text geometry to a self-contained HTML file.
 /// The destination must be chosen through the native dialog; never accept a caller path.
 #[tauri::command]

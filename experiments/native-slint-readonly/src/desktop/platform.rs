@@ -37,6 +37,7 @@ use windows_sys::Win32::{
         Threading::{GetCurrentProcessId, GetCurrentThreadId},
     },
     UI::{
+        Input::Ime::{ImmGetCompositionStringW, ImmGetContext, ImmReleaseContext, GCS_COMPSTR},
         Input::KeyboardAndMouse::{
             RegisterHotKey, UnregisterHotKey, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, VK_F8,
         },
@@ -276,6 +277,7 @@ impl ThreadState {
             if self.capture_enabled {
                 return Ok(());
             }
+            discard_pending_captures(&mut self.events);
             if !self.listener_added {
                 if unsafe { AddClipboardFormatListener(self.hwnd) } == 0 {
                     return Err(format!(
@@ -305,6 +307,7 @@ impl ThreadState {
                 return Ok(());
             }
             self.capture_enabled = false;
+            discard_pending_captures(&mut self.events);
             if self.listener_added {
                 if unsafe { RemoveClipboardFormatListener(self.hwnd) } == 0 {
                     return Err(format!(
@@ -613,6 +616,12 @@ fn cleanup_state(state: &ThreadState) {
         remove_tray(state.hwnd);
     }
     unsafe { DestroyWindow(state.hwnd) };
+}
+
+/// Pausing or resuming must not let a clipboard event queued earlier become
+/// visible after capture is turned back on. Non-capture events are preserved.
+fn discard_pending_captures(events: &mut VecDeque<Event>) {
+    events.retain(|event| !matches!(event, Event::Text(_)));
 }
 
 fn cancel_queued(queue: &Mutex<VecDeque<QueuedCommand>>, id: u64, cancelled: &AtomicBool) {
@@ -1074,6 +1083,25 @@ fn target_ready(target: Target, current: Option<Target>, live: LiveFocus, own_pi
     current == Some(target) && target_matches(target, live, own_pid)
 }
 
+/// True while the foreground panel window has an active IMM composition string.
+/// A missing context is normal when no IME is active.
+pub(super) fn ime_composing(hwnd: HWND) -> bool {
+    if hwnd.is_null() {
+        return false;
+    }
+    let himc = unsafe { ImmGetContext(hwnd) };
+    if himc.is_null() {
+        return false;
+    }
+    let bytes = unsafe { ImmGetCompositionStringW(himc, GCS_COMPSTR, ptr::null_mut(), 0) };
+    unsafe { ImmReleaseContext(hwnd, himc) };
+    composition_active(true, bytes)
+}
+
+fn composition_active(has_context: bool, comp_bytes: i32) -> bool {
+    has_context && comp_bytes > 0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1342,6 +1370,51 @@ mod tests {
                 !production.contains(forbidden),
                 "forbidden token in production: {forbidden}"
             );
+        }
+    }
+
+    #[test]
+    fn pending_capture_events_are_discarded_on_pause_and_resume() {
+        let mut events = VecDeque::from([
+            Event::Text("stale".to_string()),
+            Event::Show,
+            Event::Text("also stale".to_string()),
+            Event::Wake(base_target()),
+        ]);
+        discard_pending_captures(&mut events);
+        assert!(matches!(events.pop_front(), Some(Event::Show)));
+        assert!(matches!(events.pop_front(), Some(Event::Wake(_))));
+        assert!(events.is_empty());
+        let mut only_text = VecDeque::from([Event::Text("stale".to_string())]);
+        discard_pending_captures(&mut only_text);
+        assert!(only_text.is_empty());
+    }
+
+    #[test]
+    fn ime_composition_requires_positive_composition_bytes() {
+        assert!(composition_active(true, 2));
+        assert!(composition_active(true, 10));
+        assert!(!composition_active(true, 0));
+        assert!(!composition_active(true, -1));
+        assert!(!composition_active(false, 8));
+    }
+
+    #[test]
+    fn cleanup_releases_listener_hotkey_tray_and_window() {
+        let source = include_str!("platform.rs");
+        let production = source.split("#[cfg(test)]").next().unwrap();
+        let cleanup = production
+            .split("fn cleanup_state(state: &ThreadState)")
+            .nth(1)
+            .and_then(|rest| rest.split("fn cancel_queued").next())
+            .unwrap();
+        for token in [
+            "RemoveClipboardFormatListener",
+            "UnregisterHotKey",
+            "remove_tray",
+            "DestroyWindow",
+        ] {
+            assert!(cleanup.contains(token), "cleanup missing {token}");
         }
     }
 }

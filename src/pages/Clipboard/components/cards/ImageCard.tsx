@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { useSnapshot } from "valtio";
 import {
   copyAiResult,
+  copyOcrTable,
   recognizeClipboardImage,
   saveOcrLayout,
 } from "@/commands";
@@ -14,7 +15,7 @@ import type { ClipboardItem } from "@/types/clipboard";
 import { getMessageApi } from "@/utils/feedback";
 import { cloudOcrProviders, localOcrProviders } from "@/constants/ocrPlugins";
 import type { CloudOcrProvider, LocalOcrProvider } from "@/types/settings";
-import { ocrMarkdown, ocrTsv } from "./ocrExport";
+import { canCopyRuledTable, ocrMarkdown, ocrTsv } from "./ocrExport";
 
 const ImageTextDialog = lazy(() => import("./ImageTextDialog"));
 const CloudOcrDialog = lazy(() => import("./CloudOcrDialog"));
@@ -29,6 +30,7 @@ const ImageCard: FC<ClipboardItem> = (props) => {
   };
   const [preferred, setPreferred] = useState<LocalOcrProvider>();
   const [resultProvider, setResultProvider] = useState<LocalOcrProvider>();
+  const [resultHash, setResultHash] = useState<string>();
   const [cloudOpen, setCloudOpen] = useState(false);
   const [imageSelectionOpen, setImageSelectionOpen] = useState(false);
   const [cloudResultProvider, setCloudResultProvider] = useState<CloudOcrProvider>();
@@ -65,6 +67,7 @@ const ImageCard: FC<ClipboardItem> = (props) => {
     setBusy(true);
     try {
       const next = await recognizeClipboardImage(id, regenerate, provider);
+      setResultHash(props.contentHash);
       setResult(next);
       setResultProvider(provider);
       setCloudResultProvider(undefined);
@@ -80,6 +83,28 @@ const ImageCard: FC<ClipboardItem> = (props) => {
       await copyAiResult(markdown ? ocrMarkdown(result) : ocrTsv(result));
     } catch {
       // Native wrapper reports copy errors.
+    }
+  };
+  const tableAvailable = canCopyRuledTable({
+    enabled: enabled && providers.includes("native") && !cloudResultProvider,
+    provider: resultProvider,
+    currentHash: props.contentHash,
+    resultHash,
+  });
+  const handleCopyTable = async () => {
+    if (busy || !tableAvailable) return;
+    setBusy(true);
+    try {
+      const size = await copyOcrTable(id, props.contentHash);
+      if (size) {
+        getMessageApi().success(t("ocr.tableCopied", { rows: size.rows, columns: size.columns }));
+      } else {
+        getMessageApi().warning(t("ocr.tableUnclear"));
+      }
+    } catch {
+      getMessageApi().error(t("ocr.tableFailed"));
+    } finally {
+      setBusy(false);
     }
   };
   const handleSaveLayout = async () => {
@@ -181,8 +206,14 @@ const ImageCard: FC<ClipboardItem> = (props) => {
               readOnly
               value={result}
             />
+            {tableAvailable ? <p className="text-ant-secondary text-xs">{t("ocr.tableHint")}</p> : null}
             <p className="text-ant-secondary text-xs">{t(cloudResultProvider ? "ocr.cloudLayoutHint" : "ocr.layoutHint")}</p>
             <div className="flex flex-wrap gap-2">
+              {tableAvailable ? (
+                <Button type="primary" disabled={busy} onClick={handleCopyTable}>
+                  {t("ocr.copyTable")}
+                </Button>
+              ) : null}
               <Button disabled={busy} onClick={() => void handleCopy(false)}>
                 {t("ocr.copyTsv")}
               </Button>

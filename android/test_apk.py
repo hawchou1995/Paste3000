@@ -24,8 +24,8 @@ def verify(apk, sdk, work):
             'Number of signers: 1' in result, 'single APK v2 signature required')
     run(bt / 'zipalign.exe', '-c', '-P', '16', '4', apk)
     metadata = run(bt / 'aapt.exe', 'dump', 'badging', apk)
-    for marker in ["package: name='app.paste3000.companion'", "versionName='0.6.0-alpha.27'",
-                   "versionCode='600028'", "sdkVersion:'26'", "targetSdkVersion:'35'",
+    for marker in ["package: name='app.paste3000.companion'", "versionName='0.6.0-alpha.28'",
+                   "versionCode='600029'", "sdkVersion:'26'", "targetSdkVersion:'35'",
                    "launchable-activity: name='app.paste3000.companion.MainActivity'"]:
         require(marker in metadata, 'wrong manifest: ' + marker)
     permissions = run(bt / 'aapt.exe', 'dump', 'permissions', apk)

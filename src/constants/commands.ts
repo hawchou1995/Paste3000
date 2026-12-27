@@ -84,6 +84,7 @@ export const TAURI_COMMAND = {
   REVEAL_CLIPBOARD_ITEM: "reveal_clipboard_item",
   RUN_AI_ACTION: "run_ai_action",
   SAVE_CLIPBOARD_IMAGE_TO_FILE: "save_clipboard_image_to_file",
+  COPY_OCR_TABLE: "copy_ocr_table",
   SAVE_OCR_LAYOUT: "save_ocr_layout",
   SET_AUTOSTART: "set_autostart",
   SET_CLIPBOARD_WINDOW_AUTO_HIDE_SUSPENDED:

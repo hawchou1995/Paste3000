@@ -76,6 +76,7 @@ impl Driver {
             }
             4 => {
                 if !focused(panel) || !panel.get_pasteable() { return Ok(false); }
+                if !panel.get_search_focused() { return Err("search not focused after wake".into()); }
                 panel.set_query("absent-token".into());
                 panel.invoke_browse(0);
                 if panel.get_entries().row_count() != 0 { return Err("unexpected search hit".into()); }
@@ -83,7 +84,17 @@ impl Driver {
                 panel.invoke_browse(0);
                 let row = panel.get_entries().row_data(0).ok_or("missing search hit")?;
                 if row.summary != Sample::Alpha.text() { return Err("unexpected search result".into()); }
-                panel.invoke_choose(row.key);
+                let key = row.key.clone();
+                host.borrow_mut().session.set_preedit(true);
+                panel.invoke_choose(key.clone());
+                if !panel.get_selection().is_empty() { return Err("preedit selected a row".into()); }
+                let pasted = host.borrow().pasted;
+                panel.invoke_paste();
+                if host.borrow().pasted != pasted || !panel.window().is_visible() {
+                    return Err("preedit triggered paste".into());
+                }
+                host.borrow_mut().session.set_preedit(false);
+                panel.invoke_choose(key);
                 let before = unsafe { GetClipboardSequenceNumber() };
                 panel.invoke_copy();
                 self.seq = unsafe { GetClipboardSequenceNumber() };
@@ -130,11 +141,12 @@ impl Driver {
             }
             10 => {
                 if !panel.window().is_visible() || panel.get_entries().row_count()!=1 { return Err("panel not restored".into()); }
+                if !panel.get_search_focused() { return Err("search not focused after reopen".into()); }
                 let evidence = serde_json::json!({
                     "ignoredAfterPause":!panel.get_listening() && host.borrow().received == 2,
                     "captureOff":true, "captured":true, "deduplicated":true, "searched":true,
                     "copied":host.borrow().copied == 1, "pasted":host.borrow().pasted == 1, "writebackSuppressed":host.borrow().received == 2, "localeSaved":true, "cancelled":true,
-                    "visible":true, "count":panel.get_entries().row_count(), "recovered":self.recovered
+                    "visible":true, "searchFocused":true, "count":panel.get_entries().row_count(), "recovered":self.recovered
                 });
                 let tmp = self.root.join("ready.tmp");
                 fs::write(&tmp,serde_json::to_vec(&evidence)?)?;

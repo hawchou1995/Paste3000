@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory = $true)][string]$ArtifactDirectory,
-    [string]$PaddlePackPath
+    [string]$PaddlePackPath,
+    [switch]$VerifyOcrSheet
 )
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') {
@@ -50,6 +51,14 @@ foreach ($relative in @('PasteAtlas.exe', 'uninstall.exe', 'mcp\pasteatlas-colla
 foreach ($module in @('mcp\pasteatlas-collaboration.mjs','mcp\packs.mjs')) {
     node --check (Join-Path $installDir $module)
     if ($LASTEXITCODE -ne 0) { throw "Installed MCP module failed syntax validation: $module" }
+}
+if ($VerifyOcrSheet) {
+    try {
+        & "$PSScriptRoot/ocr-sheet-guest/test-ocr-sheet-guest.ps1" -Exe (Join-Path $installDir 'PasteAtlas.exe') -OutDir (Join-Path $env:RUNNER_TEMP 'paste3000-sheet-report')
+    } finally {
+        Invoke-SilentInstaller (Join-Path $installDir 'uninstall.exe')
+    }
+    return
 }
 & "$PSScriptRoot/test-preference-window.ps1" -Exe (Join-Path $installDir 'PasteAtlas.exe') -PaddlePackPath $PaddlePackPath
 Invoke-SilentInstaller (Join-Path $installDir 'uninstall.exe')

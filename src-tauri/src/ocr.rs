@@ -1,5 +1,6 @@
 //! Built-in background OCR and explicitly confirmed loopback OCR for selected images.
 mod providers;
+pub(crate) mod sheet;
 mod file_image;
 mod cloud;
 mod cloud_runtime;
