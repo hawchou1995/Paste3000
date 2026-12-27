@@ -20,7 +20,7 @@ import java.util.function.Consumer;
 
 /** The Activity alone can start consent. A scheduled job must never present a resolution. */
 final class DriveLogin {
-    private static final int REQUEST = 3017;
+    static final int REQUEST = 3017;
     private static final String APP_DATA = "https://www.googleapis.com/auth/drive.appdata";
     private final Activity activity;
     private Consumer<String> callback;
@@ -86,9 +86,10 @@ final class DriveLogin {
             Throwable cause = error.getCause();
             if (cause instanceof ApiException) {
                 int code = ((ApiException) cause).getStatusCode();
-                if (code == 7 || code == 8 || code == 14 || code == 15 || code == 17) throw new IOException();
+                // Only sign-in, an invalid account or required user resolution needs the Activity.
+                if (code == 4 || code == 5 || code == 6) throw new SyncTransport.Auth();
             }
-            throw new SyncTransport.Auth();
-        } catch (RuntimeException unavailable) { throw new SyncTransport.Auth(); }
+            throw new IOException();
+        } catch (RuntimeException unavailable) { throw new IOException(); }
     }
 }

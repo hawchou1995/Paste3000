@@ -110,6 +110,7 @@ import android.content.Context;
 import java.util.*;
 public abstract class JobService extends Context {
     public static Context APP;
+    public static Runnable insideFinish;
     public static final List<Finish> FINISHES = Collections.synchronizedList(new ArrayList<Finish>());
     public static final class Finish {
         public final int id;
@@ -121,6 +122,7 @@ public abstract class JobService extends Context {
     public abstract boolean onStartJob(JobParameters params);
     public abstract boolean onStopJob(JobParameters params);
     public void jobFinished(JobParameters params, boolean needsReschedule) {
+        if (insideFinish != null) insideFinish.run();
         FINISHES.add(new Finish(params.getJobId(), needsReschedule, Thread.currentThread()));
     }
     public void onDestroy() {}
@@ -328,6 +330,165 @@ public final class Job27Test {
         awaitDone(1);
         Handler.drain();
         check(JobService.FINISHES.size() == 1 && JobService.FINISHES.get(0).retry, "exception -> retry");
+
+        // Regression: kicks during execution coalesce into one deferred kick schedule,
+        // even while getPendingJob(KICK_ID) still reports the old job after jobFinished.
+        Handler.drain();
+        JobService.FINISHES.clear();
+        FakeScheduler js2 = new FakeScheduler();
+        FakeContext ctx2 = new FakeContext(js2);
+        JobService.APP = ctx2;
+        js2.pending.put(0x5001, JobInfo.testJob(0x5001));
+        DeviceSync.reset(false, true, false);
+        SyncJob s2 = new SyncJob();
+        JobParameters pp = new JobParameters(0x5000);
+        check(s2.onStartJob(pp), "deferred start");
+        await(DeviceSync.ENTERED);
+        check(SyncJob.kick(ctx2) && SyncJob.kick(ctx2), "kick while periodic active");
+        check(js2.schedules.isEmpty(), "no immediate schedule while active");
+        DeviceSync.BLOCK = false;
+        DeviceSync.RELEASE.countDown();
+        awaitDone(1);
+        Handler.drain();
+        check(JobService.FINISHES.size() == 1 && JobService.FINISHES.get(0).id == 0x5000
+                && !JobService.FINISHES.get(0).retry, "periodic finishes normally with deferred kick");
+        check(js2.schedules.size() == 1 && js2.schedules.get(0).id == 0x5001, "one coalesced deferred kick");
+        check(js2.schedules.get(0).persisted && js2.schedules.get(0).networkType == JobInfo.NETWORK_TYPE_ANY
+                && js2.schedules.get(0).minBackoffMillis > 0L, "deferred kick params");
+
+        // Regression: the one-shot kick job itself active also defers exactly once.
+        Handler.drain();
+        JobService.FINISHES.clear();
+        FakeScheduler js3 = new FakeScheduler();
+        FakeContext ctx3 = new FakeContext(js3);
+        JobService.APP = ctx3;
+        DeviceSync.reset(false, true, false);
+        SyncJob s3b = new SyncJob();
+        JobParameters pk = new JobParameters(0x5001);
+        check(s3b.onStartJob(pk), "kick active start");
+        await(DeviceSync.ENTERED);
+        js3.pending.put(0x5001, JobInfo.testJob(0x5001));
+        check(SyncJob.kick(ctx3) && SyncJob.kick(ctx3), "kick while one-shot active");
+        check(js3.schedules.isEmpty(), "no schedule while one-shot active");
+        DeviceSync.BLOCK = false;
+        DeviceSync.RELEASE.countDown();
+        awaitDone(1);
+        Handler.drain();
+        check(JobService.FINISHES.size() == 1 && JobService.FINISHES.get(0).id == 0x5001
+                && !JobService.FINISHES.get(0).retry, "one-shot finishes normally");
+        check(js3.schedules.size() == 1 && js3.schedules.get(0).id == 0x5001, "one-shot deferred schedule once");
+
+        // The scheduler still reports the just-completed id until it processes jobFinished.
+        JobService.FINISHES.clear();
+        FakeScheduler closing = new FakeScheduler();
+        FakeContext closingContext = new FakeContext(closing);
+        JobService.APP = closingContext;
+        closing.pending.put(0x5001, JobInfo.testJob(0x5001));
+        DeviceSync.reset(false, false, false);
+        JobService.insideFinish = () -> check(SyncJob.kick(closingContext), "submission during jobFinished");
+        check(new SyncJob().onStartJob(new JobParameters(0x5001)), "finishing start");
+        awaitDone(1);
+        Handler.drain();
+        JobService.insideFinish = null;
+        check(closing.schedules.size() == 1, "kick swallowed inside jobFinished");
+
+        // Cancel clears a deferred kick.
+        Handler.drain();
+        JobService.FINISHES.clear();
+        FakeScheduler js4 = new FakeScheduler();
+        FakeContext ctx4 = new FakeContext(js4);
+        JobService.APP = ctx4;
+        DeviceSync.reset(false, true, false);
+        SyncJob s4 = new SyncJob();
+        JobParameters pc = new JobParameters(0x5000);
+        check(s4.onStartJob(pc), "cancel case start");
+        await(DeviceSync.ENTERED);
+        check(SyncJob.kick(ctx4), "kick before cancel");
+        SyncJob.cancel(ctx4);
+        DeviceSync.BLOCK = false;
+        DeviceSync.RELEASE.countDown();
+        awaitDone(1);
+        Handler.drain();
+        check(js4.schedules.isEmpty(), "cancel suppresses deferred kick");
+        check(js4.cancels.size() == 2 && js4.cancels.contains(0x5000) && js4.cancels.contains(0x5001), "cancel two ids");
+
+        // onStopJob clears a deferred kick and suppresses jobFinished.
+        Handler.drain();
+        JobService.FINISHES.clear();
+        FakeScheduler js5 = new FakeScheduler();
+        FakeContext ctx5 = new FakeContext(js5);
+        JobService.APP = ctx5;
+        DeviceSync.reset(false, true, false);
+        SyncJob s5b = new SyncJob();
+        JobParameters ps = new JobParameters(0x5000);
+        check(s5b.onStartJob(ps), "stop-deferred start");
+        await(DeviceSync.ENTERED);
+        check(SyncJob.kick(ctx5), "kick before stop");
+        check(s5b.onStopJob(ps), "stop returns true");
+        DeviceSync.BLOCK = false;
+        DeviceSync.RELEASE.countDown();
+        awaitDone(1);
+        Handler.drain();
+        check(js5.schedules.isEmpty(), "stop suppresses deferred kick");
+        check(JobService.FINISHES.isEmpty(), "stop suppresses finish");
+
+        // A stale generation must not finish or trigger the deferred kick; the current one does once.
+        Handler.drain();
+        JobService.FINISHES.clear();
+        FakeScheduler js6 = new FakeScheduler();
+        FakeContext ctx6 = new FakeContext(js6);
+        JobService.APP = ctx6;
+        DeviceSync.reset(false, true, false);
+        JobParameters pg = new JobParameters(0x5000);
+        SyncJob g1 = new SyncJob();
+        check(g1.onStartJob(pg), "old generation start");
+        await(DeviceSync.ENTERED);
+        check(SyncJob.kick(ctx6), "kick during old generation");
+        check(new SyncJob().onStartJob(pg), "new generation start");
+        DeviceSync.BLOCK = false;
+        DeviceSync.RELEASE.countDown();
+        awaitDone(2);
+        Handler.drain();
+        check(JobService.FINISHES.size() == 1 && JobService.FINISHES.get(0).id == 0x5000, "only current generation finishes");
+        check(js6.schedules.size() == 1 && js6.schedules.get(0).id == 0x5001, "deferred kick once after generation");
+
+        // onDestroy clears a deferred kick.
+        Handler.drain();
+        JobService.FINISHES.clear();
+        FakeScheduler js7 = new FakeScheduler();
+        FakeContext ctx7 = new FakeContext(js7);
+        JobService.APP = ctx7;
+        DeviceSync.reset(false, true, false);
+        SyncJob s7 = new SyncJob();
+        JobParameters pd = new JobParameters(0x5000);
+        check(s7.onStartJob(pd), "destroy-deferred start");
+        await(DeviceSync.ENTERED);
+        check(SyncJob.kick(ctx7), "kick before destroy");
+        s7.onDestroy();
+        DeviceSync.BLOCK = false;
+        DeviceSync.RELEASE.countDown();
+        awaitDone(1);
+        Handler.drain();
+        check(js7.schedules.isEmpty() && JobService.FINISHES.isEmpty(), "destroy suppresses deferred kick and finish");
+
+        // Retry result is preserved alongside the coalesced schedule.
+        Handler.drain();
+        JobService.FINISHES.clear();
+        FakeScheduler js8 = new FakeScheduler();
+        FakeContext ctx8 = new FakeContext(js8);
+        JobService.APP = ctx8;
+        DeviceSync.reset(true, true, false);
+        SyncJob s8 = new SyncJob();
+        JobParameters pr = new JobParameters(0x5001);
+        check(s8.onStartJob(pr), "retry-deferred start");
+        await(DeviceSync.ENTERED);
+        check(SyncJob.kick(ctx8), "kick before retry finish");
+        DeviceSync.BLOCK = false;
+        DeviceSync.RELEASE.countDown();
+        awaitDone(1);
+        Handler.drain();
+        check(JobService.FINISHES.size() == 1 && JobService.FINISHES.get(0).retry, "retry preserved with deferred");
+        check(js8.schedules.size() == 1 && js8.schedules.get(0).id == 0x5001, "deferred kick still scheduled on retry");
 
         System.out.println("PASS job27: schedule, kick, cancel, overlap, retry, stop, generation, destroy, threads");
     }

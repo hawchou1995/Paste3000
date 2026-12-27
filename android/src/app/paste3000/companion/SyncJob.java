@@ -19,6 +19,10 @@ public final class SyncJob extends JobService {
     private static final int KICK_ID = 0x5001;
     private static final long PERIOD_MS = 15L * 60 * 1000L;
     private static final long BACKOFF_MS = 60L * 1000L;
+    private static final Object KICK_LOCK = new Object();
+    private static boolean kickDeferred;
+    // A finished job can still be visible to getPendingJob until Android processes jobFinished.
+    private static boolean kickSubmitted;
 
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final ExecutorService WORK = Executors.newSingleThreadExecutor(r -> {
@@ -61,35 +65,66 @@ public final class SyncJob extends JobService {
     public static boolean kick(Context context) {
         JobScheduler js = scheduler(context);
         if (js == null) return false;
-        if (js.getPendingJob(KICK_ID) != null || !active.isEmpty()) return true;
+        synchronized (KICK_LOCK) {
+            if (!active.isEmpty()) {
+                kickDeferred = true;
+                return true;
+            }
+            if (kickSubmitted && js.getPendingJob(KICK_ID) != null) return true;
+            return scheduleKick(js, context);
+        }
+    }
+
+    private static boolean scheduleKick(JobScheduler js, Context context) {
         JobInfo info = new JobInfo.Builder(KICK_ID, new ComponentName(context, SyncJob.class))
                 .setPersisted(true)
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                 .setBackoffCriteria(BACKOFF_MS, JobInfo.BACKOFF_POLICY_LINEAR)
                 .build();
-        return js.schedule(info) == JobScheduler.RESULT_SUCCESS;
+        kickSubmitted = js.schedule(info) == JobScheduler.RESULT_SUCCESS;
+        return kickSubmitted;
     }
 
     public static void cancel(Context context) {
-        JobScheduler js = scheduler(context);
-        if (js != null) {
-            js.cancel(PERIODIC_ID);
-            js.cancel(KICK_ID);
+        synchronized (KICK_LOCK) {
+            kickDeferred = false;
+            kickSubmitted = false;
+            JobScheduler js = scheduler(context);
+            if (js != null) {
+                js.cancel(PERIODIC_ID);
+                js.cancel(KICK_ID);
+            }
         }
     }
 
     @Override
     public boolean onStartJob(final JobParameters params) {
         final Run run = new Run(params.getJobId());
-        Run previous = active.put(run.id, run);
-        if (previous != null) previous.stopped.set(true);
+        synchronized (KICK_LOCK) {
+            if (run.id == KICK_ID) kickSubmitted = false;
+            Run previous = active.put(run.id, run);
+            if (previous != null) previous.stopped.set(true);
+        }
         WORK.execute(() -> {
             final boolean retry = !run.stopped.get() && execute(run);
             MAIN.post(() -> {
-                if (active.remove(run.id, run) && !run.cancelled) jobFinished(params, retry);
+                if (active.get(run.id) != run) return;
+                if (!run.cancelled) jobFinished(params, retry);
+                active.remove(run.id, run);
+                scheduleDeferredKick();
             });
         });
         return true;
+    }
+
+    private void scheduleDeferredKick() {
+        synchronized (KICK_LOCK) {
+            if (!kickDeferred || !active.isEmpty()) return;
+            kickDeferred = false;
+            Context app = getApplicationContext();
+            JobScheduler js = scheduler(app);
+            if (js != null) scheduleKick(js, app);
+        }
     }
 
     private boolean execute(Run run) {
@@ -104,11 +139,13 @@ public final class SyncJob extends JobService {
     public boolean onStopJob(JobParameters params) {
         Run run = active.get(params.getJobId());
         if (run != null) { run.cancelled = true; run.stopped.set(true); }
+        synchronized (KICK_LOCK) { kickDeferred = false; }
         return true;
     }
 
     @Override
     public void onDestroy() {
+        synchronized (KICK_LOCK) { kickDeferred = false; }
         for (Run run : active.values()) run.stopped.set(true);
         active.clear();
         super.onDestroy();

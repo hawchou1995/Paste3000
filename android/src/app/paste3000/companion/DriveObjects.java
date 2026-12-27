@@ -21,6 +21,12 @@ final class DriveObjects implements SyncTransport {
         byte[] call(String path, String type, byte[] body, int limit) throws IOException;
     }
     private static final int META = 16 * 1024;
+    private static final int ERROR_BYTES = 8 * 1024;
+    private static final java.util.Set<String> RATE_LIMITS = new java.util.HashSet<>(java.util.Arrays.asList(
+            "rateLimitExceeded", "userRateLimitExceeded", "dailyLimitExceeded",
+            "sharingRateLimitExceeded", "dailyLimitExceededUnreg"));
+    private static final java.util.Set<String> TEMP_QUOTAS = new java.util.HashSet<>(java.util.Arrays.asList(
+            "quotaExceeded", "domainQuotaExceeded", "projectQuotaExceeded", "userQuotaExceeded"));
     private static final String FILES = "/drive/v3/files";
     private static final String FIELDS = "id,name,mimeType,size,spaces,appProperties,capabilities(canDownload)";
     private static final String MIME = "application/octet-stream";
@@ -28,14 +34,21 @@ final class DriveObjects implements SyncTransport {
     private final String account;
 
     static DriveObjects authorized(String token, String expected) throws IOException {
-        return authorized(token, expected, new java.util.concurrent.atomic.AtomicBoolean());
+        return authorized(token, expected, new java.util.concurrent.atomic.AtomicBoolean(), null);
     }
 
     static DriveObjects authorized(String token, String expected, java.util.concurrent.atomic.AtomicBoolean stop) throws IOException {
+        return authorized(token, expected, stop, null);
+    }
+
+    static DriveObjects authorized(String token, String expected, java.util.concurrent.atomic.AtomicBoolean stop,
+            java.net.URLStreamHandler handler) throws IOException {
         if (token == null || !token.matches("[a-zA-Z0-9._~+/=-]{1,2048}")) throw new Auth();
         return new DriveObjects((path, type, body, limit) -> {
             if (stop.get()) throw new java.io.InterruptedIOException();
-            HttpsURLConnection c = (HttpsURLConnection) new URL("https://www.googleapis.com" + path).openConnection();
+            URL url = handler == null ? new URL("https://www.googleapis.com" + path)
+                    : new URL(null, "https://www.googleapis.com" + path, handler);
+            HttpsURLConnection c = (HttpsURLConnection) url.openConnection();
             try {
                 c.setInstanceFollowRedirects(false);
                 c.setUseCaches(false);
@@ -50,7 +63,8 @@ final class DriveObjects implements SyncTransport {
                     try (OutputStream out = c.getOutputStream()) { out.write(body); }
                 }
                 int code = c.getResponseCode();
-                if (code == 401 || code == 403) throw new Auth();
+                if (code == 401) throw new Auth();
+                if (code == 403) { if (transient403(c)) throw new IOException(); throw new Auth(); }
                 if (code == 409 || code == 412) throw new Conflict();
                 if (code != 200 && !(body != null && code == 201)) throw new IOException();
                 if (c.getContentLengthLong() > limit) throw new Conflict();
@@ -65,6 +79,31 @@ final class DriveObjects implements SyncTransport {
                 }
             } finally { c.disconnect(); }
         }, expected);
+    }
+
+    /** 403 stays Auth unless a bounded error body identifies a recoverable rate limit or temporary quota. */
+    private static boolean transient403(HttpsURLConnection c) {
+        InputStream in = c.getErrorStream();
+        if (in == null) return false;
+        try (InputStream src = in) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] chunk = new byte[4096];
+            for (int n; (n = src.read(chunk)) != -1 && out.size() < ERROR_BYTES;) {
+                out.write(chunk, 0, Math.min(n, ERROR_BYTES - out.size()));
+            }
+            JSONObject error = new JSONObject(new String(out.toByteArray(), StandardCharsets.UTF_8))
+                    .optJSONObject("error");
+            JSONArray errors = error == null ? null : error.optJSONArray("errors");
+            if (errors == null) return false;
+            for (int i = 0; i < errors.length(); i++) {
+                JSONObject item = errors.optJSONObject(i);
+                if (item == null) continue;
+                String reason = item.optString("reason", "");
+                if (RATE_LIMITS.contains(reason)) return true;
+                if ("usageLimits".equals(item.optString("domain", "")) && TEMP_QUOTAS.contains(reason)) return true;
+            }
+            return false;
+        } catch (IOException | JSONException ignored) { return false; }
     }
 
     DriveObjects(Server server, String expected) throws IOException {

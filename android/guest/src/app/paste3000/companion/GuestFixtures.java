@@ -62,12 +62,12 @@ public final class GuestFixtures {
     }
 
     public static String review(Context c, long seq) throws Exception {
-        List<String> items = DeviceSync.review(c, PEER, seq);
+        List<String> items = DeviceSync.review(c, PEER, seq).texts;
         return new JSONArray(items).toString();
     }
 
     public static String finish(Context c, long seq) throws Exception {
-        DeviceSync.finish(c, PEER, seq);
+        DeviceSync.finish(c, DeviceSync.review(c, PEER, seq), () -> true);
         return state(c);
     }
 

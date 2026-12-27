@@ -3,6 +3,21 @@ package app.paste3000.companion;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.URL;
+import java.net.URLConnection;
+import java.net.URLStreamHandler;
+import java.security.Principal;
+import java.security.cert.Certificate;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
+import javax.net.ssl.HostnameVerifier;
+import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SSLSocketFactory;
 import org.json.JSONObject;
 
 /** No network. The server is only given a request method, path and encrypted body. */
@@ -59,5 +74,128 @@ public final class DriveObjectsTest {
             server.reply=bad; rejects(()->drive.get(NAME));
         }
         System.out.println("PASS Drive account binding, app data scope, reservation, upload, readback and rejection cases");
+        httpStatusTests();
+    }
+    static final byte[] ABOUT="{\"user\":{\"permissionId\":\"account-a\"}}".getBytes(StandardCharsets.UTF_8);
+    static byte[] err(String reason,String domain,String message) {
+        return ("{\"error\":{\"errors\":[{\"domain\":\""+domain+"\",\"reason\":\""+reason
+            +"\",\"message\":\""+message+"\"}],\"code\":403,\"message\":\""+message+"\"}}")
+            .getBytes(StandardCharsets.UTF_8);
+    }
+    static final class FakeConn extends HttpsURLConnection {
+        final int status;
+        final byte[] body;
+        final byte[] error;
+        final InputStream errorStream;
+        final ByteArrayOutputStream sent=new ByteArrayOutputStream();
+        boolean closed;
+        FakeConn(URL url,int status,byte[] body,byte[] error,InputStream errorStream) {
+            super(url); this.status=status; this.body=body; this.error=error; this.errorStream=errorStream;
+        }
+        @Override public void connect() {}
+        @Override public void disconnect() { closed=true; }
+        @Override public boolean usingProxy() { return false; }
+        @Override public InputStream getInputStream() throws IOException {
+            if (status>=400) throw new IOException();
+            return new ByteArrayInputStream(body);
+        }
+        @Override public InputStream getErrorStream() {
+            if (status<400) return null;
+            if (errorStream!=null) return errorStream;
+            return error==null?null:new ByteArrayInputStream(error);
+        }
+        @Override public OutputStream getOutputStream() { return sent; }
+        @Override public String getHeaderField(int n) { return null; }
+        @Override public String getHeaderFieldKey(int n) { return null; }
+        @Override public String getCipherSuite() { return null; }
+        @Override public Certificate[] getLocalCertificates() { return null; }
+        @Override public Certificate[] getServerCertificates() { return null; }
+        @Override public Principal getPeerPrincipal() { return null; }
+        @Override public Principal getLocalPrincipal() { return null; }
+        @Override public void setSSLSocketFactory(SSLSocketFactory sf) {}
+        @Override public SSLSocketFactory getSSLSocketFactory() { return null; }
+        @Override public void setHostnameVerifier(HostnameVerifier v) {}
+        @Override public HostnameVerifier getHostnameVerifier() { return null; }
+        @Override public int getResponseCode() { return status; }
+    }
+    static final class Reply {
+        final int status; final byte[] body; final byte[] error; final InputStream errorStream;
+        Reply(int status,byte[] body,byte[] error,InputStream errorStream) {
+            this.status=status; this.body=body; this.error=error; this.errorStream=errorStream;
+        }
+    }
+    static final class HttpQueue {
+        final ArrayDeque<Reply> pending=new ArrayDeque<>();
+        final ArrayList<FakeConn> seen=new ArrayList<>();
+        void add(int status,byte[] body,byte[] error) { pending.add(new Reply(status,body,error,null)); }
+        void add(int status,InputStream errorStream) { pending.add(new Reply(status,null,null,errorStream)); }
+        URLStreamHandler handler() {
+            return new URLStreamHandler() {
+                @Override protected URLConnection openConnection(URL u) {
+                    if (pending.isEmpty()) throw new AssertionError("Unexpected request "+u);
+                    Reply r=pending.removeFirst();
+                    FakeConn c=new FakeConn(u,r.status,r.body,r.error,r.errorStream);
+                    seen.add(c); return c;
+                }
+            };
+        }
+    }
+    static final class CountingStream extends InputStream {
+        int read;
+        final int limit;
+        CountingStream(int limit) { this.limit=limit; }
+        @Override public int read() throws IOException {
+            if (read>=limit) throw new AssertionError("Error body read exceeded bound");
+            read++; return ' ';
+        }
+    }
+    static DriveObjects open(HttpQueue q) throws IOException {
+        DriveObjects d=DriveObjects.authorized("test-token","",new AtomicBoolean(),q.handler());
+        check(q.seen.size()==1 && q.seen.get(0).closed);
+        check("Bearer test-token".equals(q.seen.get(0).getRequestProperty("Authorization")));
+        return d;
+    }
+    static void expectRetryable(String label,int status,byte[] error) throws Exception {
+        HttpQueue q=new HttpQueue(); q.add(200,ABOUT,null); q.add(status,null,error);
+        DriveObjects d=open(q);
+        try { d.get(NAME); throw new AssertionError("Expected retryable IOException: "+label); }
+        catch (SyncTransport.Auth wrong) { throw new AssertionError("Auth cancels sync job: "+label); }
+        catch (SyncTransport.Conflict wrong) { throw new AssertionError("Conflict cancels sync job: "+label); }
+        catch (IOException expected) {
+            check(expected.getMessage()==null);
+            check(q.seen.size()==2 && q.seen.get(1).closed);
+        }
+    }
+    static void expectAuth(String label,int status,byte[] error) throws Exception {
+        HttpQueue q=new HttpQueue(); q.add(200,ABOUT,null); q.add(status,null,error);
+        DriveObjects d=open(q);
+        try { d.get(NAME); throw new AssertionError("Expected Auth: "+label); }
+        catch (SyncTransport.Auth expected) {
+            check(expected.getMessage()==null);
+            check(q.seen.size()==2 && q.seen.get(1).closed);
+        }
+    }
+    static void httpStatusTests() throws Exception {
+        expectAuth("401 empty",401,null);
+        expectAuth("401 rate limit body",401,err("rateLimitExceeded","usageLimits","Rate Limit Exceeded"));
+        expectRetryable("403 rateLimitExceeded",403,err("rateLimitExceeded","usageLimits","Rate Limit Exceeded"));
+        expectRetryable("403 userRateLimitExceeded",403,err("userRateLimitExceeded","usageLimits","User Rate Limit Exceeded"));
+        expectRetryable("403 dailyLimitExceeded",403,err("dailyLimitExceeded","usageLimits","Daily Limit Exceeded"));
+        expectRetryable("403 sharingRateLimitExceeded",403,err("sharingRateLimitExceeded","usageLimits","Sharing Rate Limit Exceeded"));
+        expectRetryable("403 temporary usage quota",403,err("quotaExceeded","usageLimits","Temporary quota exceeded"));
+        expectAuth("403 insufficientFilePermissions",403,err("insufficientFilePermissions","global","No permission"));
+        expectAuth("403 storage quota",403,err("quotaExceeded","global","Drive storage quota exceeded"));
+        expectAuth("403 empty body",403,null);
+        expectAuth("403 non-json body",403,"<html>Forbidden</html>".getBytes(StandardCharsets.UTF_8));
+        expectRetryable("429",429,null);
+        expectRetryable("500",500,null);
+        expectRetryable("503",503,null);
+        HttpQueue bound=new HttpQueue(); bound.add(200,ABOUT,null);
+        CountingStream huge=new CountingStream(65536); bound.add(403,huge);
+        DriveObjects d=open(bound);
+        try { d.get(NAME); throw new AssertionError("Expected Auth for unbounded error body"); }
+        catch (SyncTransport.Auth expected) {}
+        check(huge.read>0 && huge.read<=65536);
+        System.out.println("PASS Drive HTTP status classification, bounded error body and no plaintext leak");
     }
 }

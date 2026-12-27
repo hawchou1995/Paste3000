@@ -127,7 +127,7 @@ final class SyncPanel {
 
     private Snapshot snapshot;
     private boolean loaded;
-    private boolean destroyed;
+    private volatile boolean destroyed;
     private DriveLogin driveLogin;
     private String pendingDriveKey;
     private AlertDialog formDialog;
@@ -587,14 +587,16 @@ final class SyncPanel {
     private void previewIncoming(final String sender, final long seq) {
         setStatus(tr("正在读取待审批次…", "Loading incoming batch…"), false);
         onIo(() -> {
-            List<String> texts = DeviceSync.review(activity, sender, seq);
-            final List<String> copy = texts == null ? null : new ArrayList<>(texts);
-            postUi(() -> showReviewDialog(sender, seq, copy));
+            SyncQueue.Review preview = DeviceSync.review(activity, sender, seq);
+            postUi(() -> showReviewDialog(preview));
         });
     }
 
-    private void showReviewDialog(final String sender, final long seq, final List<String> texts) {
-        if (!alive()) return;
+    private void showReviewDialog(final SyncQueue.Review preview) {
+        if (!alive() || !dialog.isShowing()) return;
+        List<String> texts = preview.texts;
+        String sender = preview.sender;
+        long seq = preview.seq;
         if (!validBatch(texts)) {
             setStatus(tr("待审批次内容无效或超出限制",
                     "Incoming batch is invalid or exceeds limits"), true);
@@ -625,39 +627,38 @@ final class SyncPanel {
                 .setTitle(tr("预览待收批次", "Preview incoming batch"))
                 .setView(scroll)
                 .setPositiveButton(tr("确认并替换列表", "Confirm and replace items"),
-                        (d, w) -> confirmIncoming(sender, seq, texts))
-                .setNeutralButton(tr("跳过批次", "Skip batch"), (d, w) -> skipIncoming(sender, seq))
+                        (d, w) -> confirmIncoming(preview, true))
+                .setNeutralButton(tr("跳过批次", "Skip batch"), (d, w) -> confirmIncoming(preview, false))
                 .setNegativeButton(tr("取消", "Cancel"), null));
     }
 
-    private void confirmIncoming(final String sender, final long seq, final List<String> texts) {
+    private void confirmIncoming(SyncQueue.Review preview, boolean replace) {
         if (!alive()) return;
-        // Leave the durable batch pending if the list can no longer accept it.
-        if (!activity.replaceItemsFromSync(texts)) {
+        if (replace && !activity.canReplaceItemsFromSync(preview.texts)) {
             setStatus(tr("当前列表忙，请稍后重试。待收批次已保留。",
                     "The list is busy. This batch is still pending."), true);
             return;
         }
-        setStatus(tr("正在确认批次…", "Confirming batch…"), false);
+        // Reserve the list until the same preview is committed. A failed save leaves it untouched.
+        if (replace) activity.setBusy(true);
+        setStatus(replace ? tr("正在确认批次…", "Confirming batch…")
+                : tr("正在跳过批次…", "Skipping batch…"), false);
         onIo(() -> {
-            DeviceSync.finish(activity, sender, seq);
-            Snapshot s = loadSnapshot();
+            SyncQueue committed = DeviceSync.finish(activity, preview, this::alive);
+            Snapshot next = snapshotOf(committed);
             postUi(() -> {
-                applySnapshot(s);
-                setStatus(tr("已确认批次并替换列表", "Batch confirmed and items replaced"), false);
+                if (replace) {
+                    activity.setBusy(false);
+                    activity.replaceItemsFromSync(preview.texts);
+                }
+                applySnapshot(next);
+                setStatus(replace ? tr("已确认批次并替换列表", "Batch confirmed and items replaced")
+                        : tr("已跳过批次", "Batch skipped"), false);
             });
-        });
-    }
-
-    private void skipIncoming(final String sender, final long seq) {
-        setStatus(tr("正在跳过批次…", "Skipping batch…"), false);
-        onIo(() -> {
-            DeviceSync.finish(activity, sender, seq);
-            Snapshot s = loadSnapshot();
-            postUi(() -> {
-                applySnapshot(s);
-                setStatus(tr("已跳过批次", "Batch skipped"), false);
-            });
+        }, () -> {
+            if (replace) activity.setBusy(false);
+            setStatus(tr("批次已变化或无法保存。当前列表未更改，请刷新后重试。",
+                    "The batch changed or could not be saved. Your list is unchanged. Refresh and retry."), true);
         });
     }
 
@@ -700,11 +701,11 @@ final class SyncPanel {
     }
 
     private void toggleEnabled() {
+        if (snapshot == null) return;
+        final boolean enable = !snapshot.enabled;
         setStatus(tr("正在更新同步状态…", "Updating sync state…"), false);
         onIo(() -> {
-            SyncQueue q = DeviceSync.load(activity);
-            if (q == null) throw new Exception();
-            DeviceSync.setEnabled(activity, !q.enabled);
+            DeviceSync.setEnabled(activity, enable);
             Snapshot s = loadSnapshot();
             postUi(() -> {
                 applySnapshot(s);
@@ -767,7 +768,10 @@ final class SyncPanel {
     }
 
     private Snapshot loadSnapshot() throws Exception {
-        SyncQueue q = DeviceSync.load(activity);
+        return snapshotOf(DeviceSync.load(activity));
+    }
+
+    private Snapshot snapshotOf(SyncQueue q) {
         if (q == null) return null;
         List<PeerInfo> peers = new ArrayList<>();
         for (Map.Entry<String, SyncQueue.Peer> entry : q.peers.entrySet()) {
@@ -930,20 +934,22 @@ final class SyncPanel {
     }
 
     private void onIo(IoTask task) {
+        onIo(task, () -> setStatus(tr("操作失败，请检查配置后重试",
+                "Operation failed. Check your configuration and try again."), true));
+    }
+
+    private void onIo(IoTask task, Runnable failure) {
         if (destroyed) return;
         try {
             io.execute(() -> {
                 try {
                     task.run();
                 } catch (Exception e) {
-                    postUi(() -> setStatus(tr("操作失败，请检查配置后重试",
-                            "Operation failed; check the configuration and try again"), true));
+                    postUi(failure);
                 }
             });
         } catch (RuntimeException e) {
-            if (!destroyed) {
-                setStatus(tr("无法启动后台任务", "Could not start background task"), true);
-            }
+            if (!destroyed) failure.run();
         }
     }
 

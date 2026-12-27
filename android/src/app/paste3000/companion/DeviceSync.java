@@ -90,14 +90,17 @@ final class DeviceSync {
         save(c, q);
     }
 
-    static synchronized List<String> review(Context c, String sender, long seq) throws IOException {
+    static synchronized SyncQueue.Review review(Context c, String sender, long seq) throws IOException {
         return required(c).review(sender, seq);
     }
 
-    static synchronized void finish(Context c, String sender, long seq) throws IOException {
+    static synchronized SyncQueue finish(Context c, SyncQueue.Review preview,
+                                         java.util.function.BooleanSupplier live) throws IOException {
         SyncQueue q = required(c);
-        q.accept(sender, seq);
+        q.accept(preview);
+        if (!live.getAsBoolean() || Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
         save(c, q);
+        return q;
     }
 
     private static SyncTransport open(Context c, SyncQueue q, AtomicBoolean stop) throws IOException {

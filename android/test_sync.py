@@ -30,6 +30,7 @@ def main(work):
     if hashlib.sha256(json_jar.read_bytes()).hexdigest() != JSON_SHA:
         raise ValueError('Unexpected org.json test dependency')
     run(sys.executable, '-B', HERE / 'test_job.py', work)
+    run(sys.executable, '-B', HERE / 'test_sync_callbacks.py', work)
     run('cargo', 'build', '--release', '--locked', '--manifest-path', 'bridge/Cargo.toml',
         '--lib', '--example', 'interop')
     cp = os.pathsep.join(map(str, (out, json_jar, jar)))

@@ -66,14 +66,34 @@ public final class SyncQueueTest {
         a.exchange(cloud,save,stop); a=save.restart();
         check(a.pending.isEmpty() && cloud.writes==1 && cloud.reservations==1);
         b=other.restart(); b.exchange(cloud,other,stop); b=other.restart();
-        check(b.review(a.device,1).equals(sample));
+        SyncQueue.Review preview = b.review(a.device,1);
+        check(preview.texts.equals(sample));
         int count = cloud.reads; b.exchange(cloud,other,stop); check(count==cloud.reads);
-        b.accept(a.device,1); other.save(b.encode()); b=other.restart();
+        SyncQueue replaced = other.restart();
+        replaced.revoke(a.device);
+        replaced.pair(a.device);
+        replaced.peers.get(a.device).waiting = DeltaCodec.seal(a.device,1,Collections.singletonList("different"),KEY);
+        try {
+            replaced.accept(preview);
+            throw new AssertionError("old preview accepted a different batch after re-pairing");
+        } catch (IllegalArgumentException expected) {}
+        check(replaced.incoming()==1 && replaced.peers.get(a.device).next==1);
+        SyncQueue reset = init(); reset.pair(a.device); reset.peers.get(a.device).waiting = wire;
+        try { reset.accept(preview); throw new AssertionError("preview crossed a reset"); }
+        catch (IllegalArgumentException expected) {}
+        other.fail=true;
+        b.accept(preview);
+        try { b.commit(other); throw new AssertionError("expected a disk failure"); } catch (IOException expected) {}
+        b=other.restart(); other.fail=false;
+        check(b.incoming()==1 && b.peers.get(a.device).next==1);
+        b.accept(preview); b.commit(other); b=other.restart();
+        try { b.accept(preview); throw new AssertionError("preview applied twice"); }
+        catch (IllegalArgumentException expected) {}
         b.revoke(a.device); b.pair(a.device); b.exchange(cloud,other,stop);
         check(b.incoming()==0 && b.peers.get(a.device).next==2);
         b.enqueue(Collections.singletonList("back to desktop")); other.save(b.encode());
         b.exchange(cloud,other,stop); a.exchange(cloud,save,stop);
-        check(a.review(b.device,1).equals(Collections.singletonList("back to desktop")));
+        check(a.review(b.device,1).texts.equals(Collections.singletonList("back to desktop")));
         a.enqueue(sample); save.save(a.encode());
         cloud.files.put(DeltaCodec.name(a.device,2),wire);
         try { a.exchange(cloud,save,stop); throw new AssertionError(); } catch (SyncTransport.Conflict good) {}

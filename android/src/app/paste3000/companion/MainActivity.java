@@ -457,7 +457,7 @@ public final class MainActivity extends Activity {
         return true;
     }
 
-    private void setBusy(boolean value) {
+    void setBusy(boolean value) {
         busy = value;
         renderItems();
     }
@@ -679,7 +679,11 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        if (syncPanel != null && syncPanel.result(requestCode, resultCode, data)) {
+        if (requestCode == DriveLogin.REQUEST) {
+            if (syncPanel != null && syncPanel.result(requestCode, resultCode, data)) return;
+            // The original Activity held the passphrase only in memory. Never reuse an orphan grant.
+            setStatus(tr("授权期间页面已重建。请打开设备同步，重新连接 Google Drive 并按提示输入独立口令。",
+                    "The screen was recreated. Open Device sync, reconnect Google Drive and re-enter your passphrase if asked."), true);
             return;
         }
         super.onActivityResult(requestCode, resultCode, data);

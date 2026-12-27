@@ -70,11 +70,22 @@ final class SyncQueue {
         require(p!=null && p.trusted && p.next==seq && p.waiting!=null);
         return p;
     }
-    List<String> review(String sender,long seq) {
-        return DeltaCodec.open(checked(sender,seq).waiting,sender,seq,pass);
+    /** The action belongs to the exact encrypted batch shown, even if the same sequence is reused. */
+    static final class Review {
+        final String device, sender;
+        final long seq;
+        final List<String> texts;
+        private final byte[] wire;
+        private Review(SyncQueue q, String sender, long seq) {
+            device=q.device; this.sender=sender; this.seq=seq;
+            wire=q.checked(sender,seq).waiting.clone();
+            texts=Collections.unmodifiableList(DeltaCodec.open(wire,sender,seq,q.pass));
+        }
     }
-    void accept(String sender,long seq) {
-        Peer p=checked(sender,seq); require(p.next<Long.MAX_VALUE);
+    Review review(String sender,long seq) { return new Review(this,sender,seq); }
+    void accept(Review preview) {
+        Peer p=checked(preview.sender,preview.seq);
+        require(device.equals(preview.device) && Arrays.equals(p.waiting,preview.wire) && p.next<Long.MAX_VALUE);
         p.next++; p.waiting=null;
     }
     private static void running(AtomicBoolean stopped) throws InterruptedIOException {
