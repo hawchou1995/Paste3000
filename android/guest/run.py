@@ -157,7 +157,7 @@ def focused_activity(activities, windows, foreground):
 
 def app_state(foreground):
     return focused_activity(adb('shell', 'dumpsys', 'activity', 'activities'),
-                            adb('shell', 'dumpsys', 'window', 'windows'), foreground)
+                            adb('shell', 'dumpsys', 'window'), foreground)
 
 
 def kick():

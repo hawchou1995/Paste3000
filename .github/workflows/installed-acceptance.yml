@@ -8,6 +8,7 @@ permissions:
   actions: read
 jobs:
   android-background:
+    if: ${{ !contains(github.event.head_commit.message, '[slint-only]') }}
     strategy:
       fail-fast: false
       matrix:
@@ -47,7 +48,9 @@ jobs:
           test "$(gh api "$api" --jq .workflow_run.head_sha)" = '${{ matrix.sha }}'
           gh api "$api/zip" > "$RUNNER_TEMP/jni.zip"
           echo "${{ matrix.digest }}  $RUNNER_TEMP/jni.zip" | sha256sum -c
+          mkdir -p "$RUNNER_TEMP/companion/jniLibs/x86_64"
           unzip -q "$RUNNER_TEMP/jni.zip" -d "$RUNNER_TEMP/companion/jniLibs/x86_64"
+          test -s "$RUNNER_TEMP/companion/jniLibs/x86_64/libpaste3000_mobile.so"
       - name: Check foreground evidence against synthetic Android task histories
         run: python3 -B android/guest/test_visibility.py
       - name: Build isolated Android guest with ephemeral localhost certificate
@@ -79,6 +82,7 @@ jobs:
           path: ${{ runner.temp }}/companion/guest.json
           if-no-files-found: error
   installed-slint:
+    if: ${{ !contains(github.event.head_commit.message, '[android-only]') }}
     runs-on: windows-latest
     timeout-minutes: 35
     steps:
