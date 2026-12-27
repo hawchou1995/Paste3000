@@ -50,8 +50,9 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Ephemeral Paste3000 companion UI. It never persists items or the passphrase,
- * never reads the clipboard, never uses the network, and never writes logs.
+ * Ephemeral Paste3000 companion UI. Manual items and snapshot passphrases are not
+ * persisted, and the clipboard is never read automatically. Device sync is configured
+ * explicitly by the user and stored encrypted by DeviceSync; no logs are written.
  */
 public final class MainActivity extends Activity {
     private static final int MAX_ITEMS = 8;
@@ -70,6 +71,7 @@ public final class MainActivity extends Activity {
     private static final int COLOR_ERROR = 0xFFFF8A80;
 
     private final List<Item> items = new ArrayList<>();
+    private SyncPanel syncPanel;
     private ExecutorService background;
     private byte[] pendingExportBytes;
     private boolean busy;
@@ -209,11 +211,20 @@ public final class MainActivity extends Activity {
         add(content, title, 0);
 
         TextView subtitle = textView(tr(
-                "临时收集与复制文本，或通过加密文件在设备间搬运。",
-                "Collect and copy text, or move it between devices with an encrypted file."),
+                "临时收集与复制文本，通过加密文件或设备同步在设备间搬运。",
+                "Collect and copy text, and move it between devices with encrypted files or device sync."),
                 14, COLOR_MUTED, false);
         subtitle.setLineSpacing(0, 1.15f);
         add(content, subtitle, 6);
+        Button syncEntryButton = primaryButton(tr("设备同步", "Device sync"));
+        syncEntryButton.setOnClickListener(v -> openSyncPanel());
+        add(content, syncEntryButton, 14);
+        TextView syncEntryHint = textView(tr(
+                "配置 WebDAV、S3 或 Google Drive，配对设备并审核收发批次。离开界面后已启用的同步仍可后台运行。",
+                "Configure WebDAV, S3, or Google Drive, pair devices, and review batches. Enabled sync can keep running after you leave this screen."),
+                12, COLOR_MUTED, false);
+        syncEntryHint.setLineSpacing(0, 1.15f);
+        add(content, syncEntryHint, 6);
 
         add(content, sectionTitle(tr("输入文本", "Add text")), 20);
         input = new EditText(this);
@@ -270,8 +281,8 @@ public final class MainActivity extends Activity {
 
         add(content, sectionTitle(tr("加密文件导入/导出", "Encrypted file import/export")), 24);
         TextView syncNote = textView(tr(
-                "通过系统文件选择器选择保存或打开位置。若设备已配置云端存储（如 Drive），可在系统选择器中选择；Paste3000 不会自动同步，也不联网。导入会替换当前条目。",
-                "Choose a save or open location with the system file picker. If a cloud provider (such as Drive) is configured on the device, you can choose it in the system picker. Paste3000 does not sync automatically and does not use the network. Import replaces the current items."),
+                "通过系统文件选择器选择保存或打开位置。若设备已配置云端存储（如 Drive），可在系统选择器中选择；手动快照不会自动同步。设备同步需在“设备同步”中明确配置并启用。导入会替换当前条目。",
+                "Choose a save or open location with the system file picker. If a cloud provider (such as Drive) is configured on the device, you can choose it in the system picker. Manual snapshots do not sync automatically. Device sync runs only after you configure and enable it under “Device sync”. Import replaces the current items."),
                 13, COLOR_MUTED, false);
         syncNote.setLineSpacing(0, 1.15f);
         add(content, syncNote, 6);
@@ -321,8 +332,8 @@ public final class MainActivity extends Activity {
         add(content, statusView, 8);
 
         TextView privacy = textView(tr(
-                "密码不会保存。只有你点击“复制所选”时才会写入剪贴板；应用不会自动读取剪贴板。应用不联网，也不写日志。旋转屏幕或系统重建界面可能清空当前条目。",
-                "The passphrase is not saved. The clipboard is written only when you tap “Copy selected”; the app never reads the clipboard automatically. The app does not use the network or write logs. Rotating the screen or recreating the activity may clear the current items."),
+                "手动快照口令不会保存。只有你点击“复制所选”时才会写入剪贴板；应用不会自动读取剪贴板。设备同步仅在明确配置并启用后连接所选云服务，不写日志。旋转屏幕或系统重建界面可能清空当前条目。",
+                "The manual snapshot passphrase is not saved. The clipboard is written only when you tap “Copy selected”; the app never reads the clipboard automatically. Device sync connects to the chosen cloud service only after you configure and enable it, and it writes no logs. Rotating the screen or recreating the activity may clear the current items."),
                 12, COLOR_MUTED, false);
         privacy.setLineSpacing(0, 1.15f);
         add(content, privacy, 16);
@@ -668,6 +679,9 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (syncPanel != null && syncPanel.result(requestCode, resultCode, data)) {
+            return;
+        }
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == REQUEST_CREATE_DOCUMENT) {
             handleExportResult(resultCode, data);
@@ -853,8 +867,49 @@ public final class MainActivity extends Activity {
         });
     }
 
+    private void openSyncPanel() {
+        if (isFinishing() || isDestroyed()) return;
+        if (syncPanel == null) {
+            syncPanel = new SyncPanel(this);
+        }
+        syncPanel.show();
+    }
+
+    List<String> selectedTextsForSync() {
+        List<String> selected = new ArrayList<>();
+        for (Item item : items) {
+            if (item.selected) {
+                selected.add(item.text);
+            }
+        }
+        return selected;
+    }
+
+    boolean canReplaceItemsFromSync(List<String> texts) {
+        if (busy || texts == null || texts.size() > MAX_ITEMS) return false;
+        for (String text : texts) {
+            if (!isValidItem(text)) return false;
+        }
+        return true;
+    }
+
+    boolean replaceItemsFromSync(List<String> texts) {
+        if (!canReplaceItemsFromSync(texts)) return false;
+        items.clear();
+        for (String text : texts) {
+            items.add(new Item(text));
+        }
+        renderItems();
+        setStatus(tr("已替换为同步批次（" + texts.size() + " 条）",
+                "Replaced items from sync batch (" + texts.size() + ")"), false);
+        return true;
+    }
     @Override
     protected void onDestroy() {
+        if (syncPanel != null) {
+            syncPanel.destroy();
+            syncPanel = null;
+        }
         if (background != null) {
             background.shutdownNow();
         }

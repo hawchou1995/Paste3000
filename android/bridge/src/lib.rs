@@ -1,4 +1,5 @@
 //! A length-prefixed byte protocol keeps Java modified UTF-8 out of the snapshot format.
+mod delta;
 use jni::{
     objects::{JByteArray, JClass},
     sys::{jboolean, jbyteArray},

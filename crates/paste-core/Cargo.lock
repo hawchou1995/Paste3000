@@ -936,7 +936,7 @@ dependencies = [
 
 [[package]]
 name = "paste3000-core"
-version = "0.6.0-alpha.26"
+version = "0.6.0-alpha.27"
 dependencies = [
  "argon2",
  "blake3",

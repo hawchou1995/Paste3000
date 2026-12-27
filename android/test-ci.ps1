@@ -8,8 +8,8 @@ $env:JAVA_TOOL_OPTIONS = '-Dfile.encoding=UTF-8'
 try {
     python -B android/test_share.py $work
     if ($LASTEXITCODE -ne 0) { throw 'Share lifecycle failed' }
-    cargo build --locked --release --manifest-path android/bridge/Cargo.toml
-    if ($LASTEXITCODE -ne 0) { throw 'JNI build failed' }
+    python -B android/test_sync.py $work
+    if ($LASTEXITCODE -ne 0) { throw 'Background sync contracts failed' }
     $legacy = [regex]::Match((Get-Content -Raw crates/paste-core/tests/portable_snapshot.rs), 'const LEGACY: &str = "([0-9a-f]+)";')
     if (!$legacy.Success) { throw 'Missing desktop fixture' }
     [IO.File]::WriteAllBytes("$work/desktop.bin", [Convert]::FromHexString($legacy.Groups[1].Value))
@@ -28,6 +28,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Ephemeral test key failed' }
     python -B android/build.py --sdk $sdk --temp $work --keystore "$work/guest.p12" --out "$work/guest.apk"
     if ($LASTEXITCODE -ne 0) { throw 'Invalid companion APK' }
+    Copy-Item "$env:CARGO_TARGET_DIR/x86_64-linux-android/release/libpaste3000_mobile.so" -Destination "$env:RUNNER_TEMP/libpaste3000_mobile.so"
 } finally {
     Remove-Item Env:PASTE3000_SIGN_PASS -ErrorAction SilentlyContinue
     foreach ($name in 'platforms', 'build-tools', 'ndk') {

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application android:networkSecurityConfig="@xml/test_network">
+        <receiver android:name="app.paste3000.test.SyncE2E" android:exported="true"
+            android:permission="android.permission.DUMP" />
+    </application>
+</manifest>

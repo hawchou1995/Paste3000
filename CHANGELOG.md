@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.6.0-alpha.27] - Candidate
+
+- On Android, opt in to exchange approved encrypted text in the background. Pending items survive a network outage. Preview incoming batches, pause or resume at any time. Android power saving can delay checks.
+
 ## [0.6.0-alpha.26] - Candidate
 
 - Opt in to a resident Slint panel on Windows with capture off by default. Improve first activation and test database seeding. Exchange encrypted text snapshots through the Android companion’s system file picker.

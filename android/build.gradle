@@ -1,0 +1,47 @@
+plugins {
+    id 'com.android.application' version '8.9.2'
+}
+
+// Toolchain output and native libraries live in a disposable staging directory.
+def stage = file(providers.gradleProperty('stage').get())
+layout.buildDirectory.set(new File(stage, 'build'))
+android {
+    namespace 'app.paste3000.companion'
+    compileSdk 35
+    buildToolsVersion '35.0.0'
+    defaultConfig {
+        applicationId 'app.paste3000.companion'
+        minSdk 26
+        targetSdk 35
+    }
+    buildTypes {
+        debug { applicationIdSuffix '.guest' }
+    }
+    sourceSets {
+        debug {
+            manifest.srcFile 'guest/AndroidManifest.xml'
+            java.srcDirs = ['guest/src']
+            res.srcDirs = ['guest/res', new File(stage, 'test-res')]
+        }
+        main {
+            manifest.srcFile 'AndroidManifest.xml'
+            java.srcDirs = ['src']
+            res.srcDirs = [new File(stage, 'res')]
+            jniLibs.srcDirs = [new File(stage, 'jniLibs')]
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+    packaging {
+        jniLibs {
+            useLegacyPackaging = false
+            keepDebugSymbols += ['**/libpaste3000_mobile.so']
+        }
+    }
+}
+
+dependencies {
+    implementation 'com.google.android.gms:play-services-auth:21.3.0'
+}
