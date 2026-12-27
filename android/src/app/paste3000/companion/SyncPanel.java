@@ -639,27 +639,44 @@ final class SyncPanel {
                     "The list is busy. This batch is still pending."), true);
             return;
         }
-        // Reserve the list until the same preview is committed. A failed save leaves it untouched.
         if (replace) activity.setBusy(true);
         setStatus(replace ? tr("正在确认批次…", "Confirming batch…")
                 : tr("正在跳过批次…", "Skipping batch…"), false);
+        Runnable unchanged = () -> {
+            if (replace) activity.setBusy(false);
+            setStatus(tr("批次已变化或无法保存。当前列表未更改，请刷新后重试。",
+                    "The batch changed or could not be saved. Your list is unchanged. Refresh and retry."), true);
+        };
+        if (!replace) {
+            finishIncoming(preview, false, unchanged);
+            return;
+        }
+        // Losing the Activity at either async boundary must leave a reviewable encrypted batch.
+        onIo(() -> {
+            SyncQueue.Review claimed = DeviceSync.claim(activity, preview, this::alive);
+            postUi(() -> {
+                activity.setBusy(false);
+                if (!activity.replaceItemsFromSync(claimed.texts)) {
+                    unchanged.run();
+                    return;
+                }
+                finishIncoming(claimed, true, () -> setStatus(tr(
+                        "列表已替换，接收进度未能确认。请刷新并检查待审批次。",
+                        "List replaced. Could not confirm receipt. Refresh and check pending batches."), true));
+            });
+        }, unchanged);
+    }
+
+    private void finishIncoming(SyncQueue.Review preview, boolean replaced, Runnable failure) {
         onIo(() -> {
             SyncQueue committed = DeviceSync.finish(activity, preview, this::alive);
             Snapshot next = snapshotOf(committed);
             postUi(() -> {
-                if (replace) {
-                    activity.setBusy(false);
-                    activity.replaceItemsFromSync(preview.texts);
-                }
                 applySnapshot(next);
-                setStatus(replace ? tr("已确认批次并替换列表", "Batch confirmed and items replaced")
+                setStatus(replaced ? tr("已确认批次并替换列表", "Batch confirmed and items replaced")
                         : tr("已跳过批次", "Batch skipped"), false);
             });
-        }, () -> {
-            if (replace) activity.setBusy(false);
-            setStatus(tr("批次已变化或无法保存。当前列表未更改，请刷新后重试。",
-                    "The batch changed or could not be saved. Your list is unchanged. Refresh and retry."), true);
-        });
+        }, failure);
     }
 
     private void confirmSendSelected() {

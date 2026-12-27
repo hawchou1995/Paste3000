@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.6.0-alpha.29] - Candidate
+
+- Keep an incoming batch available for review if the Android screen closes during confirmation. Reopen the preview to retry. A stale screen cannot acknowledge a newer delivery.
+
 ## [0.6.0-alpha.28] - Candidate
 
 - Try the Slint panel with a separate Windows installer. Focus search on open and discard queued captures on pause. Copy ruled tables from local OCR with blank cells and spanning headings, or choose approximate TSV when the grid is unclear.

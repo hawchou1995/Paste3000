@@ -67,7 +67,17 @@ public final class GuestFixtures {
     }
 
     public static String finish(Context c, long seq) throws Exception {
-        DeviceSync.finish(c, DeviceSync.review(c, PEER, seq), () -> true);
+        SyncQueue.Review claimed = DeviceSync.claim(c, DeviceSync.review(c, PEER, seq), () -> true);
+        // Simulate recreation between the durable reservation and the callback.
+        SyncQueue reopened = queue(c);
+        if (reopened.incoming() != 1 || reopened.peers.get(PEER).next != seq
+                || !reopened.review(PEER, seq).texts.equals(claimed.texts)) throw new IllegalStateException();
+        SyncQueue.Review recovered = DeviceSync.claim(c, reopened.review(PEER, seq), () -> true);
+        try {
+            DeviceSync.finish(c, claimed, () -> true);
+            throw new IllegalStateException("obsolete receipt advanced the cursor");
+        } catch (IllegalArgumentException expected) { /* The new screen owns the same pending batch. */ }
+        DeviceSync.finish(c, recovered, () -> true);
         return state(c);
     }
 

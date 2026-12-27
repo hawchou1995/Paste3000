@@ -1,7 +1,7 @@
 name: Paste3000 native Slint guest
 on:
   push:
-    branches: [feat/paste3000-native-alpha.28]
+    branches: [feat/paste3000-native-alpha.29]
   workflow_dispatch:
 permissions:
   contents: read
@@ -218,6 +218,8 @@ jobs:
         with:
           name: Paste3000-emulator-jni
           path: ${{ runner.temp }}/companion/jniLibs/x86_64
+      - name: Check foreground evidence against synthetic Android task histories
+        run: python3 -B android/guest/test_visibility.py
       - name: Build isolated Android guest with ephemeral localhost certificate
         run: |
           set -euo pipefail

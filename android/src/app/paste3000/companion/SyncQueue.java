@@ -19,6 +19,7 @@ final class SyncQueue {
         long next=1;
         boolean trusted=true;
         byte[] waiting;
+        String claim;
     }
     final Deque<Batch> pending=new ArrayDeque<>();
     final Map<String,Peer> peers=new LinkedHashMap<>();
@@ -53,7 +54,7 @@ final class SyncQueue {
     }
     void revoke(String id) {
         Peer p=peers.get(id); require(p!=null);
-        p.trusted=false; p.waiting=null;
+        p.trusted=false; p.waiting=null; p.claim=null;
     }
     void enqueue(List<String> items) {
         require(!scope.isEmpty() && pending.size()<64 && next>0 && next<Long.MAX_VALUE);
@@ -76,17 +77,34 @@ final class SyncQueue {
         final long seq;
         final List<String> texts;
         private final byte[] wire;
+        private final String claim;
         private Review(SyncQueue q, String sender, long seq) {
             device=q.device; this.sender=sender; this.seq=seq;
-            wire=q.checked(sender,seq).waiting.clone();
+            Peer peer=q.checked(sender,seq);
+            wire=peer.waiting.clone(); claim=peer.claim;
             texts=Collections.unmodifiableList(DeltaCodec.open(wire,sender,seq,q.pass));
+        }
+        private Review(Review original, String claim) {
+            device=original.device; sender=original.sender; seq=original.seq;
+            wire=original.wire; texts=original.texts; this.claim=claim;
         }
     }
     Review review(String sender,long seq) { return new Review(this,sender,seq); }
-    void accept(Review preview) {
+    private Peer matching(Review preview) {
         Peer p=checked(preview.sender,preview.seq);
-        require(device.equals(preview.device) && Arrays.equals(p.waiting,preview.wire) && p.next<Long.MAX_VALUE);
-        p.next++; p.waiting=null;
+        require(device.equals(preview.device) && Arrays.equals(p.waiting,preview.wire)
+                && Objects.equals(p.claim,preview.claim) && p.next<Long.MAX_VALUE);
+        return p;
+    }
+    /** Persist the reservation with the original pending ciphertext. Only a displayed claim can consume it. */
+    Review claim(Review preview) {
+        Peer p=matching(preview);
+        p.claim=UUID.randomUUID().toString();
+        return new Review(preview,p.claim);
+    }
+    void accept(Review preview) {
+        Peer p=matching(preview);
+        p.next++; p.waiting=null; p.claim=null;
     }
     private static void running(AtomicBoolean stopped) throws InterruptedIOException {
         if (stopped.get() || Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
@@ -148,7 +166,10 @@ final class SyncQueue {
     byte[] encode() throws IOException {
         ByteArrayOutputStream buffer=new ByteArrayOutputStream();
         try (DataOutputStream out=new DataOutputStream(buffer)) {
-            out.writeInt(0x50334a01);
+            // Keep the v1 layout unless a screen is applying a pending batch.
+            boolean claimed=false;
+            for (Peer p:peers.values()) if (p.claim!=null) { claimed=true; break; }
+            out.writeInt(claimed ? 0x50334a02 : 0x50334a01);
             for(String s:new String[]{device,kind,endpoint,user,password,bucket,region,token,pass,scope}) out.writeUTF(s);
             out.writeBoolean(enabled);out.writeLong(lastRun);out.writeInt(result);out.writeLong(next);
             out.writeInt(pending.size());
@@ -158,6 +179,7 @@ final class SyncQueue {
                 Peer p=entry.getValue();out.writeUTF(entry.getKey());out.writeBoolean(p.trusted);
                 out.writeLong(p.next);out.writeBoolean(p.waiting!=null);
                 if (p.waiting!=null) put(out,p.waiting);
+                if (claimed) out.writeUTF(p.claim==null ? "" : p.claim);
             }
         }
         return buffer.toByteArray();
@@ -165,7 +187,8 @@ final class SyncQueue {
     static SyncQueue decode(byte[] bytes) throws IOException {
         if (bytes==null || bytes.length>4*1024*1024) throw new IOException();
         try (DataInputStream in=new DataInputStream(new ByteArrayInputStream(bytes))) {
-            require(in.readInt()==0x50334a01);
+            int version=in.readInt();
+            require(version==0x50334a01 || version==0x50334a02);
             SyncQueue q=new SyncQueue(); q.device=in.readUTF(); uuid(q.device);
             q.configure(in.readUTF(),in.readUTF(),in.readUTF(),in.readUTF(),in.readUTF(),in.readUTF(),in.readUTF(),in.readUTF(),in.readUTF());
             q.enabled=in.readBoolean(); q.lastRun=in.readLong(); q.result=in.readInt(); q.next=in.readLong();
@@ -181,6 +204,10 @@ final class SyncQueue {
                 String sender=in.readUTF(); require(!q.peers.containsKey(sender)); q.pair(sender);
                 Peer p=q.peers.get(sender); p.trusted=in.readBoolean(); p.next=in.readLong(); require(p.next>0);
                 if (in.readBoolean()) { require(p.trusted); p.waiting=take(in); }
+                if (version==0x50334a02) {
+                    String claim=in.readUTF();
+                    if (!claim.isEmpty()) { require(p.waiting!=null); uuid(claim); p.claim=claim; }
+                }
             }
             require(in.read()==-1); return q;
         } catch (IllegalArgumentException invalid) { throw new IOException(); }

@@ -1,6 +1,6 @@
 [package]
 name = "paste3000-mobile"
-version = "0.6.0-alpha.28"
+version = "0.6.0-alpha.29"
 edition = "2021"
 publish = false
 license = "Apache-2.0"

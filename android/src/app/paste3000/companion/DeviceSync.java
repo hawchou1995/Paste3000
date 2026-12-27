@@ -94,6 +94,17 @@ final class DeviceSync {
         return required(c).review(sender, seq);
     }
 
+    static synchronized SyncQueue.Review claim(Context c, SyncQueue.Review preview,
+                                               java.util.function.BooleanSupplier live) throws IOException {
+        SyncQueue q = required(c);
+        SyncQueue.Review claimed = q.claim(preview);
+        if (!live.getAsBoolean() || Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
+        // This only reserves an existing inbox entry. It must not launch an exchange.
+        interruptExchange();
+        q.commit(new SyncVault(c)::save);
+        return claimed;
+    }
+
     static synchronized SyncQueue finish(Context c, SyncQueue.Review preview,
                                          java.util.function.BooleanSupplier live) throws IOException {
         SyncQueue q = required(c);

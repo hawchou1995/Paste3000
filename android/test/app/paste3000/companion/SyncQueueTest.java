@@ -69,6 +69,23 @@ public final class SyncQueueTest {
         SyncQueue.Review preview = b.review(a.device,1);
         check(preview.texts.equals(sample));
         int count = cloud.reads; b.exchange(cloud,other,stop); check(count==cloud.reads);
+        // A delivery claim must be recoverable after process death and superseded on retry.
+        SyncQueue first = other.restart();
+        SyncQueue.Review firstClaim = first.claim(preview);
+        Disk staged = new Disk(); first.commit(staged);
+        SyncQueue restarted = staged.restart();
+        check(restarted.incoming()==1 && restarted.peers.get(a.device).next==1);
+        SyncQueue.Review again = restarted.review(a.device,1);
+        check(again.texts.equals(sample));
+        SyncQueue.Review newest = restarted.claim(again);
+        restarted.commit(staged); restarted=staged.restart();
+        try { restarted.accept(firstClaim); throw new AssertionError("old UI completed newer delivery"); }
+        catch (IllegalArgumentException expected) {}
+        restarted.accept(newest); restarted.commit(staged);
+        check(staged.restart().incoming()==0 && staged.restart().peers.get(a.device).next==2);
+        check(staged.bytes[3]==1 && other.bytes[3]==1);
+        first.revoke(a.device); first.commit(staged);
+        check(staged.restart().incoming()==0 && staged.bytes[3]==1);
         SyncQueue replaced = other.restart();
         replaced.revoke(a.device);
         replaced.pair(a.device);
