@@ -144,6 +144,22 @@ def until(condition, desc):
     raise AssertionError('Timeout: ' + desc)
 
 
+def focused_activity(activities, windows, foreground):
+    """Ignore task history. Require both a resumed activity and a focused window."""
+    active = re.findall(r'(?m)^\s*(?:topResumedActivity|mResumedActivity)\s*[:=]\s*ActivityRecord\{[^\n}]*?\bu\d+\s+([^/\s}]+)/', activities)
+    focused = re.findall(r'(?m)^\s*mCurrentFocus\s*=\s*Window\{[^\n}]*?\bu\d+\s+([^/\s}]+)/', windows)
+    if not active or not focused:
+        return False
+    if foreground:
+        return APP in active and APP in focused
+    return APP not in active and APP not in focused and bool(set(active).intersection(focused))
+
+
+def app_state(foreground):
+    return focused_activity(adb('shell', 'dumpsys', 'activity', 'activities'),
+                            adb('shell', 'dumpsys', 'window', 'windows'), foreground)
+
+
 def kick():
     msg = adb('shell', 'cmd', 'jobscheduler', 'run', '-f', '--user', '0', APP, '20480')
     require('Running job' in msg, 'periodic job unavailable: ' + msg)
@@ -162,12 +178,22 @@ def main():
     reverse = 'tcp:' + str(port)
     adb('reverse', reverse, reverse)
     evidence = {}
+    dismissal = 'not-started'
     try:
         # Exercise a normal open and dismissal. The shell-only receiver never starts an Activity.
         comp = APP + '/app.paste3000.companion.MainActivity'
+        adb('shell', 'input', 'keyevent', 'KEYCODE_WAKEUP')
+        adb('shell', 'wm', 'dismiss-keyguard')
         require('Status: ok' in adb('shell', 'am', 'start', '-W', '-n', comp), 'launch')
+        until(lambda: app_state(True), 'main Activity in foreground')
+        dismissal = 'back'
         adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
-        until(lambda: APP not in adb('shell', 'dumpsys', 'activity', 'top').split('ACTIVITY ')[-1], 'dismiss UI')
+        # The soft keyboard may consume Back. Never mistake a missing window for a closed app.
+        if not app_state(False):
+            dismissal = 'back-then-home'
+            adb('shell', 'input', 'keyevent', 'KEYCODE_HOME')
+        until(lambda: app_state(False), 'another Activity owns focus')
+        evidence['uiClosed'] = True
         store.online = False
         st = action('init', port=port)
         require(st['enabled'] and st['periodic'], 'persistent schedule absent')
@@ -210,10 +236,11 @@ def main():
         until(lambda: store.count('GET', path + '2.p3delta', 200) > 0, 'automatic delivery on resume')
         until(lambda: action('state')['pending'] == 0, 'second acknowledgement')
         require(store.count('PUT', path + '2.p3delta', 201) == 1, 'one upload after resume')
-        evidence.update(resumedWithoutForce=True, api=35, uiClosed=True)
+        require(app_state(False), 'activity unexpectedly returned to foreground')
+        evidence.update(resumedWithoutForce=True, api=35)
         print('PASS Android background sync', json.dumps(evidence))
     finally:
-        (work / 'guest.json').write_text(json.dumps({'checks': evidence, 'http': [
+        (work / 'guest.json').write_text(json.dumps({'checks': evidence, 'dismissal': dismissal, 'http': [
             {k: e[k] for k in ('method', 'status', 'size')} for e in store.events]}, indent=2), encoding='utf-8')
         adb('reverse', '--remove', reverse, check=False)
         httpd.shutdown()

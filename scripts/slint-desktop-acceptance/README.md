@@ -50,9 +50,9 @@ powershell -NoProfile -STA -File scripts/slint-desktop-acceptance/Test-DesktopAc
   - `layout`：枚举键盘布局，优先选择 `zh-CN`（`0x0804`）且 `ImmIsIME` 的布局，经 `WM_INPUTLANGCHANGEREQUEST` 切到被测窗口线程并回读确认；通过 `ImmGetDefaultIMEWnd` + `WM_IME_CONTROL` 打开 IME 并切到原生（中文）模式，回读转换模式。缺中文 IME 布局输出 `unavailable`/`no-chinese-ime-layout`，切换失败输出 `blocked`/`ime-layout-switch-failed`。
   - `focus`：确认 `Paste3000` 主窗口前台且焦点属于被测进程；首轮拼音在**不点击 LineEdit**的情况下输入，以验证 LineEdit 默认获焦；若首轮未观察到预编辑，记录 `defaultFocus=false`，再显式点击 LineEdit 重试以继续评估 IME 能力（`focus` 分项仍按默认获焦判定）。
   - `preedit`：物理扫描码输入 `nihao`，证据需同时满足 LineEdit 侧信号（LineEdit 区域截图与基线差分超过阈值，或 UIA 文本在提交前已变化）与 IME 侧信号（IMM 组合串非空、或候选 UI 可见、或 UIA 预编辑文本）；若 UIA 在提交前已出现汉字则判 `preedit-not-isolated`；若未进入组合而直接出现 ASCII 拼音判 `ascii-direct-input`。
-  - `candidate`：对输入前后顶层可见窗口做差集，按进程名/窗口类识别 IME 候选 UI（`ChsIME.exe`、`TextInputHost.exe`、`ctfmon.exe`、`IME` 类等），保存候选窗口截图并校验非空白，记录窗口信息与 UIA 文本；也尝试跨进程 IMM 候选列表。仅存在输入法上下文、或只有组合串无候选证据时不会判 `pass`，会输出 `unavailable` 与具体原因（`candidate-ui-not-observed`、`candidate-window-unclassified`、`candidate-screenshot-unavailable` 等）。
+  - `candidate` 在可见候选窗口有截图时记录窗口证据。若系统使用无独立窗口的输入服务，则对相同的 `nihao` 预编辑重复物理按键，分别按 1 和 2。两次回读必须是不同的纯中文，才证明实际选词。仅有 IMM 列表不算候选可见。
   - `commit`：物理扫描码按 `1` 选词提交，要求通过 UI Automation 从真实 Slint LineEdit 读回文本（优先 ValuePattern，其次 TextPattern），提交后含汉字、无 ASCII 字母、文本相对预编辑阶段发生变化；UIA 读回不可用时输出 `unavailable`/`text-readback-unavailable`，不凭截图猜测通过。
-  - `refocus`：把前台切到自建焦点窗口确认失焦，再把 `Paste3000` 恢复前台，必要时点击 LineEdit 并确认焦点，再输入 `shijie`，要求再次观察到预编辑与提交，且 LineEdit 汉字数在原有基础上增加、候选（若首轮候选为 `pass`）再次可见。
+  - `refocus` 将焦点移到独立窗口后返回 Slint，再输入 `shijie`。原汉字必须保留，新增字符须经历预编辑和提交。窗口可见性与按数字选词的证据分开记录。
 - `fatal` / `cleanup` / `artifacts`：异常分类（不含绝对路径）、清理结果（合成 profile 是否删除）、本次生成的 PNG 文件名列表。
 
 ## 退出码
@@ -68,5 +68,5 @@ powershell -NoProfile -STA -File scripts/slint-desktop-acceptance/Test-DesktopAc
 
 - UI Automation 读回依赖安装包内的 Slint 开启 `accessibility` 特性（本分支 `Cargo.toml` 已启用）。若 UIA 不可用或未暴露 LineEdit 文本，`controls`、`commit`、`refocus` 会明确输出 `unavailable`，不会伪造通过。
 - 候选窗口识别依赖系统 IME 的窗口进程/类名与可见性；若 runner 未安装 Microsoft Pinyin、语言包要求重启（`provision.restartNeeded=true`）或 IME 候选由未识别的窗口呈现，对应分项输出 `unavailable` 并记录已观察到的窗口列表/原因。
-- 跨进程 IMM 组合串与候选列表可能返回空，此时预编辑以 LineEdit 区域像素差分与 UIA 文本为准，候选以可见 IME UI 窗口截图与 UIA 文本为准，报告中分别记录各通道结果。
+- 跨进程 IMM 可能返回空。此时核对实际打出的字母与输入法自动分隔的拼音，例如 `nihao` 与 `ni'hao`，并保存提交前后截图和 UIA 回读。
 - 脚本不验证复制/粘贴到剪贴板，也不验证真实用户资料或账户；截图证据留在 runner 的 `-OutDir` 中供工作流上传，报告本身不含绝对路径或截图二进制。

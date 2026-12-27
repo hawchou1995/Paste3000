@@ -52,6 +52,20 @@ function Select-SlintChineseImeLayout {
     return $sorted[0]
 }
 
+# UIA exposes the uncommitted Slint preedit including separators inserted by Microsoft Pinyin.
+function Test-SegmentedPinyin {
+    param([string]$Text, [string]$Letters, [string]$Prior)
+    if (-not $Text.StartsWith($Prior, [StringComparison]::Ordinal)) { return $false }
+    $part = $Text.Substring($Prior.Length)
+    return ($part -cmatch "^[a-z]+('[a-z]+)+$" -and $part.Replace("'", '') -ceq $Letters)
+}
+
+function Test-NumberedChoice {
+    param([string]$First, [string]$Second, [string]$One, [string]$Two)
+    return ((Test-SegmentedPinyin $First 'nihao' '') -and $First -ceq $Second -and
+        $One -cmatch '^[\u3400-\u9fff]+$' -and $Two -cmatch '^[\u3400-\u9fff]+$' -and $One -cne $Two)
+}
+
 function Get-SlintTextEvidence {
     param([string]$Text)
     $chars = 0
@@ -102,7 +116,7 @@ function Resolve-SlintImeReport {
     $candidateWindowVisible = [bool]$Evidence['candidateWindowVisible']
     $candidateWindowKnown = [bool]$Evidence['candidateWindowKnown']
     $candidateShotNonBlank = [bool]$Evidence['candidateShotNonBlank']
-    $immCandidateCount = [int]$Evidence['immCandidateCount']
+    $numberedChoice = [bool]$Evidence['numberedChoice']
     $commitUiaAvailable = [bool]$Evidence['commitUiaAvailable']
     $commitHan = [int]$Evidence['commitHan']
     $commitAsciiLetters = [int]$Evidence['commitAsciiLetters']
@@ -139,6 +153,7 @@ function Resolve-SlintImeReport {
     elseif (-not $inputFocusReady) { $items['candidate'] = @{ status = 'blocked'; reason = 'line-edit-focus-unavailable' } }
     elseif ($items['preedit'].status -ne 'pass') { $items['candidate'] = @{ status = 'unavailable'; reason = 'composition-not-established' } }
     elseif ($candidateWindowVisible -and $candidateWindowKnown -and $candidateShotNonBlank) { $items['candidate'] = @{ status = 'pass'; reason = 'candidate-window-visible' } }
+    elseif ($numberedChoice) { $items['candidate'] = @{ status = 'pass'; reason = 'two-distinct-numbered-commits' } }
     elseif ($candidateWindowVisible -and $candidateWindowKnown) { $items['candidate'] = @{ status = 'unavailable'; reason = 'candidate-screenshot-unavailable' } }
     elseif ($candidateWindowVisible) { $items['candidate'] = @{ status = 'unavailable'; reason = 'candidate-window-unclassified' } }
     else { $items['candidate'] = @{ status = 'unavailable'; reason = 'candidate-ui-not-observed' } }
@@ -156,7 +171,7 @@ function Resolve-SlintImeReport {
     elseif (-not $refocusForeground) { $items['refocus'] = @{ status = 'blocked'; reason = 'refocus-not-acquired' } }
     elseif (-not $refocusPreedit) { $items['refocus'] = @{ status = 'fail'; reason = 'refocus-preedit-missing' } }
     elseif (-not $refocusPreeditIsolated) { $items['refocus'] = @{ status = 'fail'; reason = 'refocus-preedit-not-isolated' } }
-    elseif ($items['candidate'].status -eq 'pass' -and -not $refocusCandidate) { $items['refocus'] = @{ status = 'fail'; reason = 'refocus-candidate-missing' } }
+    elseif ($items['candidate'].status -eq 'pass' -and -not $refocusCandidate -and -not $numberedChoice) { $items['refocus'] = @{ status = 'fail'; reason = 'refocus-candidate-missing' } }
     elseif (-not $refocusAppended -or $refocusHan -le $commitHan) { $items['refocus'] = @{ status = 'fail'; reason = 'refocus-commit-not-appended' } }
     else { $items['refocus'] = @{ status = 'pass'; reason = 'refocus-input-verified' } }
 
@@ -794,7 +809,8 @@ function Invoke-ImeAttempt {
         [string]$BaselineText,
         [int]$PreviousHan,
         [object]$BaselineImage,
-        [object[]]$BaselineWindows
+        [object[]]$BaselineWindows,
+        [ValidateSet(1, 2)][int]$Choice = 1
     )
     if ($null -eq $BaselineWindows) { $BaselineWindows = @() }
     $res = [ordered]@{
@@ -893,7 +909,7 @@ function Invoke-ImeAttempt {
 
     $nowWindows = @(Get-VisibleWindowsSnapshot -OwnPid $PID -AppPid $appPid)
     $newWins = @(Get-NewImeWindows -Before $BaselineWindows -After $nowWindows)
-    if ($newWins.Count -eq 0 -and [int]$res['compositionLength'] -gt 0) {
+    if ($newWins.Count -eq 0 -and ([int]$res['compositionLength'] -gt 0 -or [bool]$res['preeditUiaChanged'])) {
         $candDeadline = [DateTime]::UtcNow.AddMilliseconds(2000)
         while ([DateTime]::UtcNow -lt $candDeadline -and [DateTime]::UtcNow -lt $script:deadlineUtc) {
             Start-Sleep -Milliseconds 150
@@ -945,15 +961,17 @@ function Invoke-ImeAttempt {
     $asciiDuring = 0
     if ($during['ok']) { $asciiDuring = [int](Get-SlintTextEvidence ([string]$during['text']))['asciiLetters'] }
     $baseAscii = [int](Get-SlintTextEvidence $BaselineText)['asciiLetters']
-    $res['asciiDirectInput'] = (([int]$res['compositionLength'] -eq 0) -and ($newWins.Count -eq 0) -and [bool]$during['ok'] -and ($asciiDuring -ge ($baseAscii + $Letters.Length)) -and ([int]$res['preeditHan'] -le $PreviousHan))
+    $segmented = Test-SegmentedPinyin ([string]$res['preeditText']) $Letters $BaselineText
+    $res['asciiDirectInput'] = ((-not $segmented) -and ([int]$res['compositionLength'] -eq 0) -and ($newWins.Count -eq 0) -and [bool]$during['ok'] -and ($asciiDuring -ge ($baseAscii + $Letters.Length)) -and ([int]$res['preeditHan'] -le $PreviousHan))
     $res['preeditIsolated'] = ([int]$res['preeditHan'] -le $PreviousHan)
     $res['preeditObserved'] = ((-not [bool]$res['asciiDirectInput']) -and $lineEditSignal -and $imeSignal -and [bool]$res['preeditIsolated'])
 
     $shouldCommit = [bool]$res['typed'] -and (-not [bool]$res['asciiDirectInput']) -and ([bool]$res['preeditObserved'] -or $preeditSeen -or [bool]$res['candidateWindowVisible'])
     if ($shouldCommit) {
         if (Test-KeyTargetReady -Hwnd $Hwnd -LangId $LangId) {
-            if ([SlintDesktopProbe]::SendScanKey([uint16]0x31)) {
-                $res['commitSelectionKey'] = '1'
+            [void](Save-WindowScreenshot -Hwnd $Hwnd -Name ($Prefix + '-during.png'))
+            if ([SlintDesktopProbe]::SendScanKey([uint16](0x30 + $Choice))) {
+                $res['commitSelectionKey'] = [string]$Choice
                 $commitDeadline = [DateTime]::UtcNow.AddMilliseconds(6000)
                 $after = $null
                 while ([DateTime]::UtcNow -lt $commitDeadline -and [DateTime]::UtcNow -lt $script:deadlineUtc) {
@@ -1278,7 +1296,7 @@ try {
                     $imeEvidence['refocusCandidate'] = ([bool]$attempt3['candidateWindowVisible'] -and [bool]$attempt3['candidateWindowKnown'] -and [bool]$attempt3['candidateShotNonBlank'])
                     $imeEvidence['refocusHan'] = [int]$attempt3['commitHan']
                     $imeEvidence['refocusValueAfter'] = [string]$attempt3['commitText']
-                    $imeEvidence['refocusAppended'] = ([bool]$attempt3['commitChanged'] -and ([int]$attempt3['commitHan'] -gt $refocusHanBefore) -and ([int]$attempt3['commitAsciiLetters'] -eq 0))
+                    $imeEvidence['refocusAppended'] = ([bool]$attempt3['commitChanged'] -and ([int]$attempt3['commitHan'] -gt $refocusHanBefore) -and ([int]$attempt3['commitAsciiLetters'] -eq 0)) -and ([string]$attempt3['commitText']).StartsWith([string]$primary['commitText'], [StringComparison]::Ordinal)
                     $imeEvidence['refocusDetails'] = [ordered]@{
                         compositionLength = [int]$attempt3['compositionLength']
                         preeditVisualChanged = [int]$attempt3['preeditVisualChanged']
@@ -1297,6 +1315,29 @@ try {
                         commitScreenshot = [string]$attempt3['commitScreenshot']
                     }
                 }
+            }
+        }
+        # In TSF mode there may be no separate enumerable candidate HWND. Record selection
+        # independently of visibility by repeating exactly the original sequence with key 2.
+        $imeEvidence['numberedChoice'] = $false
+        if ($primaryCommitOk -and [bool]$imeEvidence['refocusForeground'] -and
+            (Test-KeyTargetReady -Hwnd $appHwnd -LangId ([int]$chosenLayout['LangId']))) {
+            [void][SlintDesktopProbe]::SendHotkey([uint16[]]@(0x11), [uint16]0x41)
+            Start-Sleep -Milliseconds 100
+            [void][SlintDesktopProbe]::SendScanKey([uint16]0x08)
+            $cleared = Wait-DesktopUntil -Predicate {
+                $v = Get-UiaEditState (Get-UiaRoot $appHwnd)
+                return ($v['ok'] -and [string]$v['text'] -ceq '')
+            } -TimeoutMs 2500
+            if ($cleared) {
+                $empty = Get-UiaEditState (Get-UiaRoot $appHwnd)
+                $beforeChoice = Get-LineEditRegionImage -Hwnd $appHwnd -EditState $empty -Name 'ime-choice-baseline.png'
+                $winBefore = @(Get-VisibleWindowsSnapshot -OwnPid $PID -AppPid ([int]$app.Id))
+                $second = Invoke-ImeAttempt -Hwnd $appHwnd -LangId ([int]$chosenLayout['LangId']) -Letters 'nihao' -Choice 2 -Prefix 'ime-second' -BaselineText '' -PreviousHan 0 -BaselineImage $beforeChoice -BaselineWindows $winBefore
+                $imeEvidence['secondPreedit'] = [string]$second['preeditText']
+                $imeEvidence['secondCommit'] = [string]$second['commitText']
+                $imeEvidence['numberedChoice'] = (([string]$second['commitSelectionKey'] -eq '2') -and
+                    (Test-NumberedChoice $primary['preeditText'] $second['preeditText'] $primary['commitText'] $second['commitText']))
             }
         }
         if (-not [bool]$primary['commitObserved'] -and [bool]$imeEvidence['layoutActivated']) {
